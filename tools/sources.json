@@ -1,0 +1,32 @@
+{
+  "h2-src": {
+    "file": "h2database-2.4.240.zip",
+    "sha256": "c21e494611f9ece3292b2b0cc4aa171336da2281c997de3155a0a02ed9833285",
+    "url": "https://codeload.github.com/h2database/h2database/zip/refs/tags/version-2.4.240"
+  },
+  "java-src": {
+    "file": "OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz",
+    "sha256": "427e3eaec042f61c93258b5a42c86f3ddbad45a2ba95132dd4a3e3c07414bc8c",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz"
+  },
+  "mariadb-src": {
+    "file": "mariadb-connector-j-3.5.11.zip",
+    "sha256": "df4f6e1080c0038637ca3f7c9c0bb831fdbd01be7f9893ffcdde599b0f4533d3",
+    "url": "https://codeload.github.com/mariadb-corporation/mariadb-connector-j/zip/refs/tags/3.5.11"
+  },
+  "mysql-src": {
+    "file": "mysql-connector-j-9.7.0.zip",
+    "sha256": "b1cc4c18fef4917a60739cc38e7caa039fe54afa7dfbcca3a400ea282bbde373",
+    "url": "https://codeload.github.com/mysql/mysql-connector-j/zip/refs/tags/9.7.0"
+  },
+  "ob-src": {
+    "file": "oceanbase-client-2.4.19-sources.jar",
+    "sha256": "e5172912a28a081a8329777a401926c527565efd305e45b44bc04f949fe2246d",
+    "url": "https://repo.maven.apache.org/maven2/com/oceanbase/oceanbase-client/2.4.19/oceanbase-client-2.4.19-sources.jar"
+  },
+  "temurin-build": {
+    "file": "temurin-build-8d9fd6f.zip",
+    "sha256": "ce0ac52837f14d82e60b3bc0f3607ec77dde97208bfe93826f73c0b85133380d",
+    "url": "https://codeload.github.com/adoptium/temurin-build/zip/8d9fd6fa96e5066571a13823b07c2934e5958d8b"
+  }
+}

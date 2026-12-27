@@ -1,0 +1,6 @@
+DBTurbo / 数据库快传助手
+Copyright (c) 2026 lihaijian-java. Original code is released under the MIT license.
+Project: https://github.com/lihaijian-java/dbturbo
+Third-party code is governed by its respective licenses. See THIRD_PARTY.md,
+the licenses directory and the notices shipped in each component.
+No warranty. Back up and verify the target independently before writing.

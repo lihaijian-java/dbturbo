@@ -1,0 +1,321 @@
+{
+  "armcffi": {
+    "file": "cffi-2.0.0-cp311-cp311-macosx_11_0_arm64.whl",
+    "sha256": "2de9a304e27f7596cd03d16f1b7c72219bd944e99cc52b84d0145aefb07cbd3c",
+    "url": "https://files.pythonhosted.org/packages/4f/8b/f0e4c441227ba756aafbe78f117485b25bb26b1c059d01f137fa6d14896b/cffi-2.0.0-cp311-cp311-macosx_11_0_arm64.whl"
+  },
+  "armjava": {
+    "file": "OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+    "sha256": "848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz"
+  },
+  "armpy": {
+    "file": "cpython-3.11.18+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "sha256": "4532afc17efb9c01267f8ff8e691b5cbd7479e5dfa77c8987043c8d6124af2c8",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
+  },
+  "derbytestserver": {
+    "file": "derbynet-10.17.1.0.jar",
+    "sha256": "c2f8e2d9a12208121b614c4abe97a2486d8dfa7b79799e3ffa735ac0852c6ba3",
+    "url": "https://repo.maven.apache.org/maven2/org/apache/derby/derbynet/10.17.1.0/derbynet-10.17.1.0.jar"
+  },
+  "derbytesttools": {
+    "file": "derbytools-10.17.1.0.jar",
+    "sha256": "c1e24e47d944a7c4c6fa88ad1a0989d7cf37e4108dc2fbde8cb07e758087996e",
+    "url": "https://repo.maven.apache.org/maven2/org/apache/derby/derbytools/10.17.1.0/derbytools-10.17.1.0.jar"
+  },
+  "go": {
+    "file": "go1.27.5.windows-amd64.zip",
+    "sha256": "d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847",
+    "url": "https://dl.google.com/go/go1.27.5.windows-amd64.zip"
+  },
+  "jdbc-DmJdbcDriver8": {
+    "file": "DmJdbcDriver8-8.1.5.45.jar",
+    "maven": "com.dameng:DmJdbcDriver8:8.1.5.45",
+    "redistribute": true,
+    "sha256": "551cbdb59142af00841828a8737cbeae29bcb306db8e026686b580ae01b240db",
+    "size": 1664250,
+    "url": "https://repo.maven.apache.org/maven2/com/dameng/DmJdbcDriver8/8.1.5.45/DmJdbcDriver8-8.1.5.45.jar"
+  },
+  "jdbc-HgdbJdbc": {
+    "file": "HgdbJdbc-6.2.5.jar",
+    "maven": "com.highgo:HgdbJdbc:6.2.5",
+    "redistribute": true,
+    "sha256": "189e2559967c895955a0d2d41d1a6dbdf9b4271a5ddf6bcf045fceba830b5538",
+    "size": 1063689,
+    "url": "https://repo.maven.apache.org/maven2/com/highgo/HgdbJdbc/6.2.5/HgdbJdbc-6.2.5.jar"
+  },
+  "jdbc-derby": {
+    "file": "derby-10.17.1.0.jar",
+    "maven": "org.apache.derby:derby:10.17.1.0",
+    "redistribute": true,
+    "sha256": "764e4c133f860a8876e835ef2306efecad27a742d27f05bc4bce669432c6b397",
+    "size": 3544643,
+    "url": "https://repo.maven.apache.org/maven2/org/apache/derby/derby/10.17.1.0/derby-10.17.1.0.jar"
+  },
+  "jdbc-derbyclient": {
+    "file": "derbyclient-10.17.1.0.jar",
+    "maven": "org.apache.derby:derbyclient:10.17.1.0",
+    "redistribute": true,
+    "sha256": "8f3e7a1f2eec23faf8c1c0fb21767b37c4d60d32223362a1f82a740b39b3726a",
+    "size": 600922,
+    "url": "https://repo.maven.apache.org/maven2/org/apache/derby/derbyclient/10.17.1.0/derbyclient-10.17.1.0.jar"
+  },
+  "jdbc-derbyshared": {
+    "file": "derbyshared-10.17.1.0.jar",
+    "maven": "org.apache.derby:derbyshared:10.17.1.0",
+    "redistribute": true,
+    "sha256": "fb68bab30785375c1f8cb5e9583b349750f8904d6f7ee15ce8e1c30b6be30ef4",
+    "size": 88762,
+    "url": "https://repo.maven.apache.org/maven2/org/apache/derby/derbyshared/10.17.1.0/derbyshared-10.17.1.0.jar"
+  },
+  "jdbc-gaussdbjdbc": {
+    "file": "gaussdbjdbc-506.0.0.b058.jar",
+    "maven": "com.huaweicloud.gaussdb:gaussdbjdbc:506.0.0.b058",
+    "redistribute": true,
+    "sha256": "f7cbac0cb554a408bbe683167f9b25e61fc2b21552098ac12e925a205e342765",
+    "size": 1723809,
+    "url": "https://repo.maven.apache.org/maven2/com/huaweicloud/gaussdb/gaussdbjdbc/506.0.0.b058/gaussdbjdbc-506.0.0.b058.jar"
+  },
+  "jdbc-gbase-jdbc": {
+    "file": "gbase-jdbc-8.0.19.0.jar",
+    "maven": "io.gitee.gbase8s:jdbc:8.0.19.0",
+    "redistribute": false,
+    "sha256": "bae0264221931f43e42c929836a600acef841683cdb50db26eb5987e8e0a1946",
+    "size": 2346317,
+    "url": "https://repo.maven.apache.org/maven2/io/gitee/gbase8s/jdbc/8.0.19.0/jdbc-8.0.19.0.jar"
+  },
+  "jdbc-gbase8s-jdbc": {
+    "file": "gbase8s-jdbc-3.6.5.2L1.14.jar",
+    "maven": "io.gitee.gbase8s:jdbc:3.6.5.2L1.14",
+    "redistribute": false,
+    "sha256": "c8331eb7359cdcb14a0bf3f482660f03424163c38647a3ffb2e34d6cb39265ff",
+    "size": 3137090,
+    "url": "https://repo.maven.apache.org/maven2/io/gitee/gbase8s/jdbc/3.6.5.2L1.14/jdbc-3.6.5.2L1.14.jar"
+  },
+  "jdbc-h2": {
+    "file": "h2-2.4.240.jar",
+    "maven": "com.h2database:h2:2.4.240",
+    "redistribute": true,
+    "sha256": "29b70e427cc1c40cdc376283adbb0cc62853073797bb5fe5761f81fe73d57ce0",
+    "size": 2685418,
+    "url": "https://repo.maven.apache.org/maven2/com/h2database/h2/2.4.240/h2-2.4.240.jar"
+  },
+  "jdbc-jcc": {
+    "file": "jcc-12.1.5.0.jar",
+    "maven": "com.ibm.db2:jcc:12.1.5.0",
+    "redistribute": false,
+    "sha256": "04150111a29370247d162c3f05b8e938bf1314f19a63ad9a5302d88dd478e8e8",
+    "size": 6630167,
+    "url": "https://repo.maven.apache.org/maven2/com/ibm/db2/jcc/12.1.5.0/jcc-12.1.5.0.jar"
+  },
+  "jdbc-jdbc": {
+    "file": "jdbc-15.0.1.4.jar",
+    "maven": "com.ibm.informix:jdbc:15.0.1.4",
+    "redistribute": false,
+    "sha256": "152fe3380e414261266d7bde6bacae348c94b6db0cf16f969d1094368449cec7",
+    "size": 1195494,
+    "url": "https://repo.maven.apache.org/maven2/com/ibm/informix/jdbc/15.0.1.4/jdbc-15.0.1.4.jar"
+  },
+  "jdbc-kingbase8": {
+    "file": "kingbase8-9.0.1.jar",
+    "maven": "cn.com.kingbase:kingbase8:9.0.1",
+    "redistribute": true,
+    "sha256": "662ad6f0646cc3fb9b552c9fff93e09bf9eb12e4a9f33f0dec18a624cb48104c",
+    "size": 1223788,
+    "url": "https://repo.maven.apache.org/maven2/cn/com/kingbase/kingbase8/9.0.1/kingbase8-9.0.1.jar"
+  },
+  "jdbc-mariadb-java-client": {
+    "file": "mariadb-java-client-3.5.11.jar",
+    "maven": "org.mariadb.jdbc:mariadb-java-client:3.5.11",
+    "redistribute": true,
+    "sha256": "42604178b9e57ec08ee0035079961516f086e455d0141f0b22c6eff29fb2fff4",
+    "size": 793387,
+    "url": "https://repo.maven.apache.org/maven2/org/mariadb/jdbc/mariadb-java-client/3.5.11/mariadb-java-client-3.5.11.jar"
+  },
+  "jdbc-mssql-jdbc": {
+    "file": "mssql-jdbc-13.6.3.jre11.jar",
+    "maven": "com.microsoft.sqlserver:mssql-jdbc:13.6.3.jre11",
+    "redistribute": true,
+    "sha256": "68d62bf746aebd53379d85d98dcf52f71c1ea959341f3e649bd15eedd43964a6",
+    "size": 1585245,
+    "url": "https://repo.maven.apache.org/maven2/com/microsoft/sqlserver/mssql-jdbc/13.6.3.jre11/mssql-jdbc-13.6.3.jre11.jar"
+  },
+  "jdbc-mysql-connector-j": {
+    "file": "mysql-connector-j-9.7.0.jar",
+    "maven": "com.mysql:mysql-connector-j:9.7.0",
+    "redistribute": true,
+    "sha256": "0353648eaa1c91e0f4020c959abf756bc866ffd583df22ae6b6f6e0cbd43eb44",
+    "size": 2607237,
+    "url": "https://repo.maven.apache.org/maven2/com/mysql/mysql-connector-j/9.7.0/mysql-connector-j-9.7.0.jar"
+  },
+  "jdbc-ngdbc": {
+    "file": "ngdbc-2.31.8.jar",
+    "maven": "com.sap.cloud.db.jdbc:ngdbc:2.31.8",
+    "redistribute": false,
+    "sha256": "22ef2b215829852f944069764e12071ce789117213ab2e4a73c98e1a9f3de419",
+    "size": 1588073,
+    "url": "https://repo.maven.apache.org/maven2/com/sap/cloud/db/jdbc/ngdbc/2.31.8/ngdbc-2.31.8.jar"
+  },
+  "jdbc-oceanbase-client": {
+    "file": "oceanbase-client-2.4.19.jar",
+    "maven": "com.oceanbase:oceanbase-client:2.4.19",
+    "redistribute": true,
+    "sha256": "d7c1511600b3e82e4c0dc5d426ec43aa39be9501fc6550713cb1c1a964d2ba60",
+    "size": 1179679,
+    "url": "https://repo.maven.apache.org/maven2/com/oceanbase/oceanbase-client/2.4.19/oceanbase-client-2.4.19.jar"
+  },
+  "jdbc-ojdbc8": {
+    "file": "ojdbc8-23.26.4.0.0.jar",
+    "maven": "com.oracle.database.jdbc:ojdbc8:23.26.4.0.0",
+    "redistribute": true,
+    "sha256": "1ffff4c9e2ae7cd277341e81427c8aa843135d7134ce715809ac67325b77d5fe",
+    "size": 8659290,
+    "url": "https://repo.maven.apache.org/maven2/com/oracle/database/jdbc/ojdbc8/23.26.4.0.0/ojdbc8-23.26.4.0.0.jar"
+  },
+  "jdbc-opengauss-jdbc": {
+    "file": "opengauss-jdbc-7.0.0-og.jar",
+    "maven": "org.opengauss:opengauss-jdbc:7.0.0-og",
+    "redistribute": true,
+    "sha256": "976a3eb98a9ca537a667be672d9bd8f6bc6415fcc6f4a782217a5bd7be30dc4f",
+    "size": 1188992,
+    "url": "https://repo.maven.apache.org/maven2/org/opengauss/opengauss-jdbc/7.0.0-og/opengauss-jdbc-7.0.0-og.jar"
+  },
+  "jdbc-oscarJDBC8": {
+    "file": "oscarJDBC8-4.1.152.jar",
+    "maven": "com.shentongdata:oscarJDBC8:4.1.152",
+    "redistribute": true,
+    "sha256": "f53e80ec4bd1c32cd62b2bfe2f7f83b3e7608735f36c3a017f6c31263cd9b564",
+    "size": 3165027,
+    "url": "https://repo.maven.apache.org/maven2/com/shentongdata/oscarJDBC8/4.1.152/oscarJDBC8-4.1.152.jar"
+  },
+  "jdbc-polardb": {
+    "file": "polardb-42.5.7.0.16.3.jar",
+    "maven": "com.aliyun:polardb:42.5.7.0.16.3",
+    "redistribute": true,
+    "sha256": "d038d88a1bcfb9c6ff17f2a4022fa6dd48fd9d91a034ea6d4fe188af25f755ab",
+    "size": 1158525,
+    "url": "https://repo.maven.apache.org/maven2/com/aliyun/polardb/42.5.7.0.16.3/polardb-42.5.7.0.16.3.jar"
+  },
+  "jdbc-postgresql": {
+    "file": "postgresql-42.7.15.jar",
+    "maven": "org.postgresql:postgresql:42.7.15",
+    "redistribute": true,
+    "sha256": "9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881",
+    "size": 1223422,
+    "url": "https://repo.maven.apache.org/maven2/org/postgresql/postgresql/42.7.15/postgresql-42.7.15.jar"
+  },
+  "jdbc-terajdbc": {
+    "file": "terajdbc-20.00.00.65.jar",
+    "maven": "com.teradata.jdbc:terajdbc:20.00.00.65",
+    "redistribute": false,
+    "sha256": "6621b83b46497a47b41ac3acb4cff07703cffae176e87ddf6274b52ce1798bf2",
+    "size": 1310291,
+    "url": "https://repo.maven.apache.org/maven2/com/teradata/jdbc/terajdbc/20.00.00.65/terajdbc-20.00.00.65.jar"
+  },
+  "jdbc-vastbase-jdbc": {
+    "file": "vastbase-jdbc-2.16v.jar",
+    "maven": "cn.com.vastdata:vastbase-jdbc:2.16v",
+    "redistribute": true,
+    "sha256": "3cf8c8589eceb8591298c1a1c20f10d4b67aa8dda9a4b4b02463e81865a34a40",
+    "size": 992800,
+    "url": "https://repo.maven.apache.org/maven2/cn/com/vastdata/vastbase-jdbc/2.16v/vastbase-jdbc-2.16v.jar"
+  },
+  "jdbc-xugu-jdbc": {
+    "file": "xugu-jdbc-12.3.9.jar",
+    "maven": "com.xugudb:xugu-jdbc:12.3.9",
+    "redistribute": false,
+    "sha256": "eab7e0ad4ea8c462f76dee11f0c0513dbff04da40005ec582d626ffca7eb3ced",
+    "size": 713400,
+    "url": "https://repo.maven.apache.org/maven2/com/xugudb/xugu-jdbc/12.3.9/xugu-jdbc-12.3.9.jar"
+  },
+  "maccffi": {
+    "file": "cffi-2.0.0-cp311-cp311-macosx_10_13_x86_64.whl",
+    "sha256": "b4c854ef3adc177950a8dfc81a86f5115d2abd545751a304c5bcf2c2c7283cfe",
+    "url": "https://files.pythonhosted.org/packages/12/4a/3dfd5f7850cbf0d06dc84ba9aa00db766b52ca38d8b86e3a38314d52498c/cffi-2.0.0-cp311-cp311-macosx_10_13_x86_64.whl"
+  },
+  "maccrypto": {
+    "file": "cryptography-47.0.0-cp311-abi3-macosx_10_9_universal2.whl",
+    "sha256": "160ad728f128972d362e714054f6ba0067cab7fb350c5202a9ae8ae4ce3ef1a0",
+    "url": "https://files.pythonhosted.org/packages/a4/98/40dfe932134bdcae4f6ab5927c87488754bf9eb79297d7e0070b78dd58e9/cryptography-47.0.0-cp311-abi3-macosx_10_9_universal2.whl"
+  },
+  "macjava": {
+    "file": "OpenJDK21U-jre_x64_mac_hotspot_21.0.13.1_2.tar.gz",
+    "sha256": "10cee6ba4cd83fd4613a3f0bb3ef9dddd68c68d5f3ccfcc7e456707c9e1eafe0",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_mac_hotspot_21.0.13.1_2.tar.gz"
+  },
+  "macjpype": {
+    "file": "jpype1-1.8.1-cp311-cp311-macosx_11_0_universal2.whl",
+    "sha256": "bf57f56aaaccb66c99b19523f46f2b59c7ad47cc702ee75d224d999f5f7bcb2d",
+    "url": "https://files.pythonhosted.org/packages/50/2c/497ac67a019d3c75615a522bb6adc17284b6f966a21c522ed1ad5cbce59c/jpype1-1.8.1-cp311-cp311-macosx_11_0_universal2.whl"
+  },
+  "macpy": {
+    "file": "cpython-3.11.18+20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+    "sha256": "56b1ed9e7e9a6b70e827026058a0fdba5bbaab843df22d0da376a05a99feea15",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz"
+  },
+  "macqt693": {
+    "file": "pyside6_essentials-6.9.3-cp39-abi3-macosx_12_0_universal2.whl",
+    "sha256": "ad3664ff0ced9f92ed7872e512c86328894d29f262e6c3400400232a36dda357",
+    "url": "https://files.pythonhosted.org/packages/80/a9/51549844900837c70e5c89cbd840956c2533732ef4f05c2b656e35ca8182/pyside6_essentials-6.9.3-cp39-abi3-macosx_12_0_universal2.whl"
+  },
+  "macshiboken693": {
+    "file": "shiboken6-6.9.3-cp39-abi3-macosx_12_0_universal2.whl",
+    "sha256": "e9b240828790b8e21a50e66449a5aa8b99f9b8a538c80c1a325fa04f8364985e",
+    "url": "https://files.pythonhosted.org/packages/6b/ed/eac552326349629f8c3a89b57a754a860d9665aea78c172777395905d36b/shiboken6-6.9.3-cp39-abi3-macosx_12_0_universal2.whl"
+  },
+  "packaging": {
+    "file": "packaging-26.3-py3-none-any.whl",
+    "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+    "size": 129956,
+    "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl"
+  },
+  "pycparser": {
+    "file": "pycparser-3.0-py3-none-any.whl",
+    "sha256": "b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992",
+    "url": "https://files.pythonhosted.org/packages/0c/c3/44f3fbbfa403ea2a7c779186dc20772604442dde72947e7d01069cbe98e3/pycparser-3.0-py3-none-any.whl"
+  },
+  "pymysql": {
+    "file": "pymysql-1.2.3-py3-none-any.whl",
+    "sha256": "14f1c68e2ed859243ae5ca41ffbe677027fc46bc136a9f0be8a4e928e5e7415a",
+    "size": 46740,
+    "url": "https://files.pythonhosted.org/packages/a9/4b/0a906d8184f011ff8dbd4722743783867589b33269d2c5fff238d636fdcb/pymysql-1.2.3-py3-none-any.whl"
+  },
+  "rcodesign": {
+    "file": "apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip",
+    "sha256": "54bb500e2da7a8de02fcae0f331d1cac6e6d7173b4281042ff9c528ba3159aaa",
+    "url": "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip"
+  },
+  "sqlglot": {
+    "file": "sqlglot-29.0.1-py3-none-any.whl",
+    "sha256": "06a473ea6c2b3632ac67bd38e687a6860265bf4156e66b54adeda15d07f00c65",
+    "size": 611448,
+    "url": "https://files.pythonhosted.org/packages/ad/c9/f58c3a17beb650700f9d2eccd410726b6d96df8953663700764ca48636c7/sqlglot-29.0.1-py3-none-any.whl"
+  },
+  "winjava": {
+    "file": "OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip",
+    "sha256": "e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip"
+  },
+  "winjpype": {
+    "file": "jpype1-1.8.1-cp311-cp311-win_amd64.whl",
+    "sha256": "f0ea124c021fce92714abf67733d291c0758f63ba58d94337ab2b5ea8deaf034",
+    "size": 634730,
+    "url": "https://files.pythonhosted.org/packages/40/3c/730cc16597adcd17926e3bc690d5a8735c51adc614016b0f5596530bf98b/jpype1-1.8.1-cp311-cp311-win_amd64.whl"
+  },
+  "winpy": {
+    "file": "cpython-3.11.18+20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+    "sha256": "6d08094757f2f7a0dc7bd6f64bdbd4cab2210c4ba203344cd496b1d506c0379e",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+  },
+  "winqt610": {
+    "file": "pyside6_essentials-6.10.3-cp39-abi3-win_amd64.whl",
+    "sha256": "051a70e2df79cf1c012a208ad82a98e8de23ca7fe3b0f3344d07152d15705b59",
+    "url": "https://files.pythonhosted.org/packages/bf/11/7cfcfc74213b8e33aecef6fa05dcedf45e65385155f07486a514a9777b0d/pyside6_essentials-6.10.3-cp39-abi3-win_amd64.whl"
+  },
+  "winshiboken610": {
+    "file": "shiboken6-6.10.3-cp39-abi3-win_amd64.whl",
+    "sha256": "38261c88e87a1c32d1302b642b755470d2369c78af3c7d7d9e95d631f79b556c",
+    "url": "https://files.pythonhosted.org/packages/fa/6a/488cf05549e3888dff5424e7713e29e45955c14f2041bf99f3f493b1acc8/shiboken6-6.10.3-cp39-abi3-win_amd64.whl"
+  }
+}
