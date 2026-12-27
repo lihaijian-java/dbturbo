@@ -84,7 +84,7 @@ def network(name):
         folder=Path(t).resolve()
         req=dict(db=ident,test=pw,folder=str(folder),port=port)
         cmd=[str(runtime.interpreter()),'-I','-S','-B','-X','utf8',str(Path(__file__).resolve()),str(source),'--server',name]
-        with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,**runtime.child_flags()) as remote:
+        with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,**runtime.child_flags()) as remote:
             try:
                 remote.stdin.write((json.dumps(req)+'\n').encode('ascii'));remote.stdin.flush()
                 for line in remote.stdout:

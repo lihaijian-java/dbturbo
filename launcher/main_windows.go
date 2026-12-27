@@ -289,7 +289,8 @@ func failedCheck(err error) {
 func main() {
 	runtime.LockOSThread()
 	args := os.Args[1:]
-	test := len(args) == 1 && args[0] == "--self-test"
+	probe := len(args) == 2 && args[0] == "--update-check" && args[1] == version
+	test := (len(args) == 1 && args[0] == "--self-test") || probe
 	if len(args) > 0 && !test {
 		os.Exit(64)
 	}

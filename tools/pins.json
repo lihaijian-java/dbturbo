@@ -45,6 +45,14 @@
     "size": 1063689,
     "url": "https://repo.maven.apache.org/maven2/com/highgo/HgdbJdbc/6.2.5/HgdbJdbc-6.2.5.jar"
   },
+  "jdbc-bson": {
+    "file": "bson-3.8.0.jar",
+    "maven": "org.mongodb:bson:3.8.0",
+    "redistribute": false,
+    "sha256": "d30b5aeba3ae9b7c68c8a6103b41918c5f7318972007b9b92033ee861762d87e",
+    "size": 479203,
+    "url": "https://repo.maven.apache.org/maven2/org/mongodb/bson/3.8.0/bson-3.8.0.jar"
+  },
   "jdbc-derby": {
     "file": "derby-10.17.1.0.jar",
     "maven": "org.apache.derby:derby:10.17.1.0",

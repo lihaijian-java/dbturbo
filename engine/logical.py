@@ -12,6 +12,7 @@ import zlib
 
 from catalog import PROFILES
 from dump import Stop, require, MAX_STMT, check_mysql_control, ReadMap, StreamScanner
+import stage_progress
 from functools import lru_cache
 
 ID = r'(?:[^\W\d][\w$#]*|"[\w$#-]+"|`[\w$#-]+`|\[[\w$#-]+\])'
@@ -57,7 +58,11 @@ def _logical_row_matchers(width, mysql):
     one = rf"\(\s*{atom}(?:\s*,\s*{atom}){{{width-1}}}\s*\)"
     m1 = re.compile(one + r"\s*(?:(,)\s*|$)", re.I | re.S).match
     m20 = re.compile(rf"(?:{one}\s*,\s*){{19}}{one}\s*(?:(,)\s*|$)", re.I | re.S).match
-    return m20, m1
+    # An exact, previously validated INSERT header plus one literal row is
+    # common in line-oriented dumps. Match the real terminator in the same
+    # pass, including semicolons and doubled quotes inside string literals.
+    single = re.compile((one+r"\s*;").encode("ascii"),re.I|re.S).match
+    return m20, m1, single
 
 
 @dataclass(slots=True)
@@ -114,6 +119,31 @@ def unquote(value, mysql):
         require(m[0][1] in MYSQL_ESC, "Unsupported MySQL string escape")
         return MYSQL_ESC[m[0][1]]
     return re.sub(r"''|\\.", mysql_char, text, flags=re.S)
+
+
+@lru_cache(maxsize=64)
+def _row_decoder(width, mysql):
+    """Decode a checked row in a single regex pass. Wide/unusual rows use tuples()."""
+    if not 0 < width <= 32:
+        return None
+    atom = _FAST_ATOM_MYSQL if mysql else _FAST_ATOM_STD
+    pattern = r"\(\s*" + r"\s*,\s*".join([f"({atom})"]*width) + r"\s*\)\s*"
+    return re.compile(pattern, re.I | re.S).match
+
+
+def _literal(token, mysql):
+    first = token[0]
+    if first == "'" or (first in "nN" and token[1:2] == "'"):
+        if not mysql or "\\" not in token:
+            return token[1 if first == "'" else 2:-1].replace("''", "'")
+        return unquote(token, True)
+    if first in "xX":
+        return bytes.fromhex(token[2:-1])
+    if token[:2] in ("0x", "0X"):
+        return bytes.fromhex(token[2:])
+    if first in 'nNfFtT':
+        return {"null": None, "true": True, "false": False}[token.lower()]
+    return int(token) if len(token)<=18 and token.isdecimal() else Decimal(token)
 
 
 class Logical:
@@ -194,7 +224,19 @@ class Logical:
                 if pos >= len(buf):
                     break
                 abs_pos = scanner.base + pos
+                if abs_pos >= scanner.next_report:
+                    stage_progress.report("scan",abs_pos,self.size)
+                    scanner.next_report = abs_pos + 512*1024
                 try:
+                    if self._prefix and buf.startswith(self._raw_prefix,pos):
+                        hit=self._single(buf,pos+len(self._raw_prefix),min(len(buf),pos+MAX_STMT))
+                        if hit:
+                            raw=bytes(buf[pos:hit.end()])
+                            if not raw.isascii():
+                                raw.decode("utf8")
+                            self._record_insert(abs_pos,raw,buf,scanner.base,1)
+                            pos=hit.end()
+                            continue
                     while True:
                         limit = min(len(buf), pos + MAX_STMT)
                         end = buf.find(b";", pos, limit)
@@ -280,7 +322,7 @@ class Logical:
             return ("UNIQUE " if m["u"] else "") + "KEY "+prefix+names
         return ("CONSTRAINT "+prefix if prefix else "") + m["t"].upper()+" "+names
 
-    def definition(self,name,body):
+    def definition(self,name,body,*,primary=()):
         items = []
         depth = start = 0
         for m in self.ddl_tokens.finditer(body):
@@ -300,6 +342,13 @@ class Logical:
         else:
             raise Stop("Unbalanced CREATE TABLE")
         cols, ddl, keys = [], [], []
+        if self.engine_key == "db2":
+            # Db2 SQL0542N: primary-key columns must explicitly disallow NULL.
+            primary = set(primary)
+            for item in items:
+                k = KEY.fullmatch(item)
+                if k and k["t"].upper().startswith("PRIMARY"):
+                    primary.update(self.columns(k["cols"]))
         for item in items:
             if m:=KEY.fullmatch(item) or self.mysql and MYSQL_KEY.fullmatch(item):
                 keys.append(m)
@@ -319,6 +368,13 @@ class Logical:
                 require(not ("'" in a[0] and "\\" in a[0]), "Ambiguous default/comment escape")
                 attrs.append(a[0])
                 rest=rest[a.end():].strip()
+            if self.engine_key == "db2":
+                flags = {" ".join(a.upper().split()) for a in attrs if "'" not in a}
+                if col in primary or "PRIMARY KEY" in flags:
+                    require(not flags.intersection({"NULL", "DEFAULT NULL"}),
+                            "A Db2 primary key cannot be nullable")
+                    if "NOT NULL" not in flags:
+                        attrs.insert(0,"NOT NULL")
             ddl.append(" ".join([self.q(col),t[0],*attrs]))
             cols.append(col)
         require(0<len(cols)<=2048 and len(set(c.lower() for c in cols))==len(cols), "Invalid column names")
@@ -340,8 +396,11 @@ class Logical:
                     raw=m[2]
                     value=bytes.fromhex(raw[2:-1] if raw.endswith("'") else raw[2:])
                 elif m[3]:
-                    require(len(m[3])<1024, "Numeric literal too long")
-                    value=Decimal(m[3])
+                    token=m[3]
+                    require(len(token)<1024, "Numeric literal too long")
+                    # Small unsigned integers fit SQLite bindings without a
+                    # Decimal -> text -> integer round trip. Preserve all others.
+                    value=int(token) if len(token)<=18 and token.isdecimal() else Decimal(token)
                 else:
                     value=unquote(m[4],self.mysql)
                 row.append(value)
@@ -372,7 +431,7 @@ class Logical:
         return item,cols
 
     def validate_rows(self, s, start, width):
-        m20, m1 = _logical_row_matchers(width, self.mysql)
+        m20, m1, _ = _logical_row_matchers(width, self.mysql)
         i = start
         n = len(s)
         count = 0
@@ -443,6 +502,27 @@ class Logical:
             piece.sha = digest.digest()
             self._pending = None
 
+    def _record_insert(self,pos,raw,buf,base,count):
+        item,cols=self._previous
+        if self._pending is not None:
+            piece,digest = self._pending
+            end = piece.offset+piece.size
+            if pos-end > 64 or pos+len(raw)-piece.offset > 1024*1024:
+                self.finish_group()
+        if self._pending is None:
+            piece = Piece(pos,len(raw),count,b"",cols,header=len(self._prefix))
+            item.pieces.append(piece)
+            self._pending = piece,sha256(raw)
+        else:
+            if piece.spans is None:
+                piece.spans = array("I",[0,piece.size])
+            piece.spans.extend((pos-piece.offset,len(raw)))
+            digest.update(buf[end-base:pos-base])
+            digest.update(raw)
+            piece.size = pos+len(raw)-piece.offset
+            piece.rows += count
+        item.rows += count
+
     def add(self,s,pos,raw,buf,base=0):
         # A dump can contain millions of short INSERTs. Reuse a validated header
         # only for byte-equivalent statements. Validate every VALUES tuple.
@@ -456,26 +536,11 @@ class Logical:
                 item,cols = self.destination(m)
                 self._prefix = s[:m.end()]
                 self._previous = item,cols
+                self._raw_prefix=self._prefix.encode("utf8")
+                self._single=_logical_row_matchers(len(cols),self.mysql)[2]
         if self._prefix:
             count = self.validate_rows(s,len(self._prefix),len(cols))
-            if self._pending is not None:
-                piece,digest = self._pending
-                end = piece.offset+piece.size
-                if pos-end > 64 or pos+len(raw)-piece.offset > 1024*1024:
-                    self.finish_group()
-            if self._pending is None:
-                piece = Piece(pos,len(raw),count,b"",cols,header=len(self._prefix))
-                item.pieces.append(piece)
-                self._pending = piece,sha256(raw)
-            else:
-                if piece.spans is None:
-                    piece.spans = array("I",[0,piece.size])
-                piece.spans.extend((pos-piece.offset,len(raw)))
-                digest.update(buf[end-base:pos-base])
-                digest.update(raw)
-                piece.size = pos+len(raw)-piece.offset
-                piece.rows += count
-            item.rows += count
+            self._record_insert(pos,raw,buf,base,count)
         elif m:=CREATE.match(s):
             require(not self.data_only, "Use data-only mode only for INSERT or COPY without DDL")
             name=self.object(m)
@@ -494,6 +559,9 @@ class Logical:
             key=KEY.fullmatch(m["key"])
             require(item and name==item.name and key and not self.data_only, "Unsupported ALTER")
             item.keys.append(self.key_clause(key,item.columns))
+            if self.engine_key == "db2" and key["t"].upper().startswith("PRIMARY"):
+                # Reuse the column parser on validated, canonical DDL for a late key.
+                item.ddl = self.definition(name,item.ddl+")",primary=self.columns(key["cols"])).ddl
         elif m:=INDEX.fullmatch(s):
             name=self.object(m)
             item=self.tables.get(name.lower())
@@ -509,16 +577,42 @@ class Logical:
         else:
             raise Stop("Unknown SQL. No statements sent; use a compatible logical export or native utility.")
 
+    def checked_rows(self,s,pos,width,match):
+        # Only called after statement validation AND the piece digest check.
+        # Keep strict separators so a cached piece cannot silently lose a row.
+        while match:
+            result=match(s,pos)
+            if not result:
+                break
+            yield tuple(_literal(token,self.mysql) for token in result.groups())
+            pos=result.end()
+            if pos==len(s):
+                return
+            require(s[pos]==",", "Unsupported INSERT suffix")
+            pos+=1
+            while pos<len(s) and s[pos].isspace():
+                pos+=1
+        yield from self.tuples(s,pos,width)
+
     def grouped_rows(self,raw,piece):
         spans = piece.spans
+        width = len(piece.cols)
+        match = _row_decoder(width,self.mysql)
         if spans is None:
             statement = raw[:-1].decode("utf8").strip()
-            yield from self.tuples(statement,piece.header,len(piece.cols))
+            yield from self.checked_rows(statement,piece.header,width,match)
             return
+        # Line-oriented SQL has exactly one tuple per span. Do not allocate
+        # another generator for each row when the complete tuple matches.
+        single=match if piece.rows*2==len(spans) else None
+        mysql=self.mysql
         for i in range(0,len(spans),2):
             start = spans[i]
             statement = raw[start:start+spans[i+1]-1].decode("utf8").strip()
-            yield from self.tuples(statement,piece.header,len(piece.cols))
+            if single and (hit:=single(statement,piece.header)) and hit.end()==len(statement):
+                yield tuple(_literal(token,mysql) for token in hit.groups())
+            else:
+                yield from self.checked_rows(statement,piece.header,width,match)
 
     def rows(self,item):
         with self.path.open("rb") as f:
@@ -554,7 +648,7 @@ class Logical:
                 int(e.rows), e.options, pieces_data,
             ])
         payload = {
-            "format": 1,
+            "format": 2 if self.engine_key == "db2" else 1,
             "kind": "logical",
             "engine": self.engine_key,
             "data_only": bool(self.data_only),
@@ -593,7 +687,7 @@ class Logical:
                 return None
             raw = raw_bytes[4:]
         payload = json.loads(zlib.decompress(raw).decode("utf8"))
-        if (payload.get("format") != 1 or payload.get("kind") != "logical"
+        if (payload.get("format") != (2 if engine_key == "db2" else 1) or payload.get("kind") != "logical"
                 or payload.get("engine") != engine_key or bool(payload.get("data_only")) != bool(data_only)):
             return None
         if payload.get("digest") != actual_sha:

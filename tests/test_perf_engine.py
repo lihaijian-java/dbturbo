@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine"))
@@ -196,7 +197,6 @@ class PerformanceOptimizations(unittest.TestCase):
             ("Daemon", None),
             ("Field List", "t1"),
             ("Ping", None),
-            ("Query", None),
             ("Query", "SHOW TABLE STATUS FROM `testdb`"),
             ("Query", "SHOW FULL TABLES WHERE Table_type != 'VIEW'"),
             ("Query", "/* navicat */ SELECT TABLE_NAME FROM information_schema.TABLES"),
@@ -209,6 +209,7 @@ class PerformanceOptimizations(unittest.TestCase):
 
         # Active writers MUST still be blocked.
         for cmd, info in [
+            ("Query", None),
             ("Query", "INSERT INTO orders VALUES (1)"),
             ("Query", "UPDATE orders SET x=1"),
             ("Query", "DELETE FROM orders"),
@@ -277,6 +278,7 @@ class PerformanceOptimizations(unittest.TestCase):
         self.assertEqual(10000.0, snap2["rows_per_second"])
         self.assertEqual(95, snap2["data_only_eta_seconds"])
 
+    @patch.object(job, "_DEFER_INDEX_BYTES", 0)
     def test_simulated_ob_parallel_restore_resume_verify_and_query_reduction(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -335,7 +337,8 @@ class PerformanceOptimizations(unittest.TestCase):
             with Journal(job_dir) as j, redirect_stdout(StringIO()):
                 job.run(conn, d, make_args("verify"), j)
             self.assertEqual(1, server.queries.get("ids", 0) - before_ids)
-            self.assertEqual(1, server.queries.get("bulk_check_empty", 0))
+            # The 250 empty tables are checked in seven independently scheduled SQL groups.
+            self.assertEqual(7, server.queries.get("bulk_check_empty", 0))
 
             # Active writer MUST still be rejected!
             server.processlist.append((1001, "Query", "DELETE FROM `big_0`"))
@@ -602,8 +605,9 @@ class PerformanceOptimizations(unittest.TestCase):
             with Journal(job_dir) as j, redirect_stdout(StringIO()):
                 job.run(conn, d, make_args("resume"), j)
 
-            # Only the 2 large tables should have deferred add_indexes (NOT the 5 medium tables)!
-            self.assertEqual(2, server.queries.get("add_indexes", 0))
+            # The parallel packet threshold is independent from deferring indexes.
+            self.assertEqual(0, server.queries.get("add_indexes", 0))
+            self.assertTrue(all(len(server.tables[f"big_{i}"]["indexes"])==1 for i in range(2)))
             self.assertEqual(47, len(server.tables))
             self.assertEqual(250, server.tables["big_0"]["rows"])
             self.assertEqual(250, server.tables["big_1"]["rows"])

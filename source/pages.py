@@ -1,17 +1,19 @@
 """Local task history, clear compatibility labels and a live restore view."""
+from collections import deque
 from pathlib import Path
 import time
 from datetime import datetime,timedelta
 from PySide6.QtCore import Qt,QTimer,Signal,QSize,QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QWidget,QFrame,QLabel,QProgressBar,QTableWidget,QTableWidgetItem,QTextBrowser,
-                              QAbstractItemView,QHeaderView,QSizePolicy,QHBoxLayout)
+                              QAbstractItemView,QHeaderView,QSizePolicy,QHBoxLayout,QCheckBox)
 import runtime
 from form import NAMES
 from art import SEA,SECOND,icon,glyph
 from ui_parts import (TOP,LEFT,CENTER,RIGHT,VC,HAND,GROW,FIT,frame,box,scroll,field,edit,combo,rule,Dialog,
                       label,button,symbol,ElideLabel,flag,notice,duration,size_text)
 from engine_bridge import jobs
+from transfer_ui import describe_stage, ratio
 
 
 class History(QWidget):
@@ -88,19 +90,36 @@ class Live(QWidget):
         body.addLayout(head)
         self.source=ElideLabel('','body')
         body.addWidget(self.source)
-        self.pbar=QProgressBar();self.pbar.setTextVisible(False)
-        body.addWidget(self.pbar)
+        def make_bar(name):
+            line=QWidget()
+            row=box(line,h=True,s=12)
+            title=label(name,'muted')
+            bar=QProgressBar();bar.setTextVisible(False)
+            fraction=label('','mono')
+            fraction.setAlignment(RIGHT|VC)
+            fraction.setMinimumWidth(fraction.fontMetrics().horizontalAdvance('100.0%')+4)
+            row.addWidget(title);row.addWidget(bar,1);row.addWidget(fraction)
+            return line,title,bar,fraction
+        line,self.progress_title,self.pbar,self.fraction=make_bar('任务进度')
+        self.table_line,_,self.table_bar,self.table_fraction=make_bar('表进度')
+        bars=box(s=9)
+        bars.addWidget(line);bars.addWidget(self.table_line)
+        body.addLayout(bars)
         self.detail=label('','muted',True)
         body.addWidget(self.detail)
-        body.addWidget(rule())
+        self.readouts=QWidget()
+        readouts=box(self.readouts,s=13)
+        readouts.addWidget(rule())
         metrics=box(h=True,s=14)
-        self.metrics=[]
-        for name in ('已完成对象','本轮处理行数','近期写入速度','预计写完'):
+        self.metrics=[];self.captions=[]
+        for name in ('已处理表','本轮处理行数','近期写入速度','预计写完数据'):
             m=box(s=6)
             q=label('—','value');self.metrics.append(q)
-            m.addWidget(label(name,'muted'));m.addWidget(q)
+            self.captions.append(label(name,'muted'))
+            m.addWidget(self.captions[-1]);m.addWidget(q)
             metrics.addLayout(m,1)
-        body.addLayout(metrics)
+        readouts.addLayout(metrics)
+        body.addWidget(self.readouts)
         l.addWidget(lead)
         self.flow=[]
         flowcard,flow=frame('card',m=(24,20,24,22),s=14)
@@ -116,21 +135,102 @@ class Live(QWidget):
         l.addWidget(self.reason)
         l.addStretch()
         foot,f=frame('foot',True,(32,15,32,15),10)
-        f.addWidget(label('写入时间不包括后续索引和复核。','muted'),1)
+        self.note=label('','muted',True)
+        f.addWidget(self.note,1)
         self.history=button('任务记录','alt','past',self.records.emit)
+        self.cancel_check=button('取消预检','alt')
+        self.cancel_check.hide()
+        f.addWidget(self.cancel_check)
         self.stop=button('安全暂停','alt','pause',self.request_pause)
         self.back=button('返回工作区','main',slot=self.leaving.emit)
         for btn in (self.history,self.stop,self.back):f.addWidget(btn)
         root.addWidget(foot)
         self.clock=QTimer(self);self.clock.setInterval(500);self.clock.timeout.connect(self.tick)
-    def tick(self):self.elapsed.setText(duration(time.monotonic()-self.start_time))
+    def tick(self):
+        now=time.monotonic()
+        self.elapsed.setText(duration(now-self.start_time))
+        if self.verifying_since is not None:
+            self.metrics[3].setText(duration(now-self.verifying_since))
+        if getattr(self,'table_mode',False) and not self.tables_moving(now):
+            self.metrics[2].setText('—')
+        if getattr(self,'watch_writes',False) and now-self.last_write>=20:
+            if self.tables_moving(now):
+                if not self.table_mode:
+                    self.table_mode=True
+                    self.show_table_rate(now)
+            else:
+                self.metrics[2].setText('—')
+            self.captions[3].setText('处理状态')
+            self.metrics[3].setText('处理剩余表' if self.tables_moving(now) else '等待回执')
+            if not self.pausing:
+                self.detail.setText(self.waiting_text(now))
+
+    @staticmethod
+    def measured(seconds):
+        if seconds is None:return '—'
+        if seconds<0.01:return '<0.01 秒'
+        if seconds<60:return f'{seconds:.2f} 秒'
+        return duration(round(seconds))
+
+    set_ratio=staticmethod(ratio)
+
+    def tables_moving(self,now):
+        return self.last_table is not None and now-self.last_table<20
+
+    def show_table_rate(self,now):
+        # After the large table is finished, a preceding burst in rows/s can
+        # be several orders of magnitude above the current rate. Count only
+        # tables completed during this run and do not infer an ETA from them.
+        self.captions[2].setText('近期表处理速度')
+        q=self.table_samples
+        while q and now-q[0][0]>30:
+            q.popleft()
+        if not self.tables_moving(now) or not q or now-q[0][0]<3:
+            self.metrics[2].setText('—')
+            return
+        count=self.prev_tables-q[0][1]
+        rate=count/(now-q[0][0])
+        value=f'{rate:,.1f}' if rate>=.1 else '<0.1'
+        self.metrics[2].setText(value+' 表/s' if count>0 else '—')
+
+    def budget_text(self):
+        cap=self.state.get('writer_limit')
+        pct=self.state.get('memstore_pct')
+        if not self.ocean or not cap:
+            return ''
+        memory=f'，MemStore 采样 {pct}%' if pct is not None else ''
+        return f'   写入并发上限 {cap}{memory}。'
+
+    def waiting_text(self,now):
+        if self.tables_moving(now):
+            return '表处理仍在推进，等待下一批数据后再估算写入时间。'+self.budget_text()
+        elapsed=duration(now-self.last_write)
+        since=f'距上批数据处理已过 {elapsed}' if self.prev_count else f'已等待首批数据 {elapsed}'
+        return since+'，收到新进度后继续估算。'+self.budget_text()
     def start(self,action,v):
         self.action=action;self.ocean=v['engine']=='oceanbase-mysql';self.state={};self.index=0;self.pausing=False
-        self.start_time=time.monotonic();self.clock.start();self.tick()
+        self.has_write_goal=False;self.prev_count=0;self.watch_writes=False;self.last_write=time.monotonic()
+        self.prev_tables=self.last_table=None
+        self.table_samples=deque(maxlen=35)
+        self.table_mode=False
+        self.table_tail=False
+        self.verifying_since=None
+        self.note.setText('预检期间不会写入目标表。确认写入范围后才会开始还原。' if action=='restore'
+                          else '确认后将核对备份、断点和目标状态。')
+        for i,s in enumerate(('本轮处理行数','近期写入速度','预计写完数据'),1):
+            self.captions[i].setText(s)
+        self.start_time=self.last_write;self.clock.start();self.tick()
         self.source.display(NAMES[v['engine']]+'     /     '+Path(v['backup']).name+'     →     '+v['database'])
         self.reason.clear()
         self.stop.hide();self.stop.setText('安全暂停');self.stop.setEnabled(True)
+        self.cancel_check.setEnabled(True)
+        self.checking=False
         self.history.hide();self.back.hide()
+        self.progress_title.setText('任务进度')
+        self.table_line.hide()
+        self.fraction.clear();self.fraction.setToolTip('')
+        self.pbar.setAccessibleDescription('')
+        self.pbar.setToolTip('')
         self.pbar.setRange(0,0)
         for m in self.metrics:m.setText('—')
         self.update_event({'phase':'verify' if action=='verify' else 'planning'})
@@ -141,6 +241,22 @@ class Live(QWidget):
         self.pause.emit()
     def update_event(self,msg):
         phase=msg.get('phase','')
+        if msg.get('activity'):
+            self.checking=True
+            title,info,current,total=describe_stage(msg)
+            self.headline.setText(title)
+            self.progress_title.setText('阶段进度')
+            self.table_line.hide()
+            self.set_ratio(self.pbar,self.fraction,current,total,info)
+            if not self.pausing:
+                self.detail.setText(info)
+            return
+        if self.checking and phase not in ('failed','error','paused'):
+            self.fraction.clear()
+            self.pbar.setToolTip('')
+            self.pbar.setRange(0,0)
+            self.progress_title.setText('任务进度')
+            self.checking=False
         self.state.update(msg)
         state=self.state
         mapping={'planning':(0,'正在分析备份'),'preflight':(0,'正在预检目标库'),'confirm':(1,'等待本机确认'),
@@ -153,6 +269,7 @@ class Live(QWidget):
         self.headline.setText(title)
         self.sign.setPixmap(glyph('ok' if phase=='verified' else 'error' if ended else 'activity',
                           '#AE552D' if ended and phase!='verified' else SEA,25))
+        self.cancel_check.setVisible(phase in ('preflight','planning') and self.action in ('restore','resume'))
         if phase in ('restore','resume') and not ended:self.stop.show()
         else:self.stop.hide()
         for i,(badge,word,status) in enumerate(self.flow):
@@ -173,47 +290,167 @@ class Live(QWidget):
                                 SEA if done else ('#B96232' if ended else SEA) if current else '#90A2A4',18))
         rows=state.get('rows');total=state.get('tables')
         count=state.get('attempted_rows',state.get('written'))
-        completed=state.get('objects')
+        verifying=phase in ('verify','verified')
+        self.captions[0].setText('已复核表' if verifying else '已处理表')
+        completed=state.get('checked_tables',0) if verifying else state.get('objects')
         if phase=='verified':completed=total
         if completed is not None or total is not None:
             self.metrics[0].setText(f"{completed or 0:,} / {total:,}" if total is not None else f'{completed:,}')
         if count is not None:self.metrics[1].setText(f'{count:,}')
-        speed=msg.get('rows_per_second')
-        self.metrics[2].setText(f'{int(speed):,} /s' if speed and speed>=1 else '—')
+        active=phase in ('restore','resume')
+        self.readouts.setVisible(active or verifying or phase=='paused' or (ended and count is not None))
+        if active:
+            self.note.setText('累计行数包含保留表和断点。估时仅含行写入，建表、索引和复核另计。')
+        elif phase=='cancelled':
+            self.note.setText('可以返回工作区重新选择文件或目标库。')
+        elif phase in ('failed','error'):
+            self.note.setText('请先核对失败原因和目标库状态。')
+        wrows=state.get('write_rows')
+        indexing=active and msg.get('index_active',0)
+        written=active and wrows is not None and count is not None and count>=wrows
+        now=time.monotonic()
+        if active and completed is not None and wrows is not None:
+            if self.prev_tables is not None and completed>self.prev_tables:
+                self.last_table=now
+            self.prev_tables=completed
+            if not self.table_samples or now-self.table_samples[-1][0]>=1:
+                self.table_samples.append((now,completed))
+        remaining=max(0,(total or 0)-(completed or 0))
+        # The last few rows can belong to thousands of small tables. Never
+        # extrapolate the previous large-table burst through a DDL-heavy tail.
+        main_goal=state.get('main_write_rows')
+        in_main=bool(active and main_goal and (count or 0)<main_goal)
+        if (active and total and count is not None and wrows and
+                (count>=main_goal if main_goal else
+                 remaining>=max(16,total//20) and count*10>=wrows*9)):
+            self.table_tail=True
+        table_tail=bool(active and remaining and self.table_tail)
+        if active and wrows is not None and not getattr(self,'has_write_goal',False):
+            self.last_write=time.monotonic()
+            self.has_write_goal=True
+        if active and count is not None and count>self.prev_count:
+            self.last_write=time.monotonic()
+            self.prev_count=count
+        speed=msg.get('rows_per_second') or 0
         eta=msg.get('data_only_eta_seconds')
-        if eta and eta<30*86400:
-            target_dt=datetime.now()+timedelta(seconds=eta)
-            stamp=target_dt.strftime('%H:%M' if target_dt.date()==datetime.now().date() else '%m-%d %H:%M')
-        elif phase in ('restore','resume') and not ended:
-            stamp='计算中'
+        self.watch_writes=bool(active and wrows and not indexing and not written)
+        stale=self.watch_writes and time.monotonic()-self.last_write>=20
+        show_rate=active and not indexing and not stale and speed>0
+        rate=f'{speed:,.0f}' if speed>=1 else '<1'
+        self.table_mode=bool(active and not indexing and remaining and wrows is not None
+                             and (table_tail or not wrows or (stale and self.tables_moving(now))))
+        if self.table_mode:
+            self.show_table_rate(now)
         else:
+            self.captions[2].setText('近期写入速度')
+            self.metrics[2].setText(rate+' 行/s' if show_rate else '—')
+        if indexing:
+            stamp='索引处理中'
+        elif self.table_mode and not stale:
+            stamp='处理剩余表'
+        elif written:
+            stamp='无需写入' if wrows==0 else '已处理完'
+        elif not active:
             stamp='—'
+        elif stale:
+            stamp='处理剩余表' if self.tables_moving(time.monotonic()) else '等待回执'
+        elif eta and 0<eta<30*86400 and show_rate:
+            now=datetime.now()
+            target_dt=now+timedelta(seconds=eta)
+            stamp=target_dt.strftime('%H:%M' if target_dt.date()==now.date() else '%m-%d %H:%M')
+            if eta<60:stamp='不足 1 分钟'
+        else:
+            stamp='采样中'
+        if active:
+            caption='预计大表写完' if in_main else '预计写完数据'
+            self.captions[3].setText('处理状态' if indexing or self.table_mode or written or stale else caption)
         self.metrics[3].setText(stamp)
+        if verifying:
+            if self.action=='verify':
+                self.captions[1].setText('备份行数')
+                self.captions[2].setText('备份大小')
+                self.metrics[1].setText(f'{rows:,}' if rows is not None else '—')
+                self.metrics[2].setText(size_text(state['bytes']) if 'bytes' in state else '—')
+                self.note.setText('本次只读复核不会向目标表写入数据。')
+            else:
+                self.captions[2].setText('还原用时')
+                self.metrics[2].setText(self.measured(state.get('restore_seconds')))
+                self.note.setText('还原用时包含建表、数据和索引处理，不含预检、等待确认和独立复核。')
+            self.captions[3].setText('复核用时')
+            if phase=='verify':
+                if self.verifying_since is None:self.verifying_since=time.monotonic()
+                self.metrics[3].setText(duration(time.monotonic()-self.verifying_since))
+            else:
+                self.metrics[3].setText(self.measured(state.get('verify_seconds')))
+        if phase!='verify':
+            self.verifying_since=None
         desc='读取备份并检查对象，期间不会写入目标表。'
         if phase=='verify':desc='正在核查已完成表结构、行数和任务记录。'
-        if phase in ('restore','resume','confirm'):
-            desc='任务已预检，正在等待确认。' if phase=='confirm' else '正在并发建表与写入数据。'
-            if rows is not None:desc+=f'   备份共 {rows:,} 行。'
-            wrows=state.get('write_rows') or 0
-            if wrows>0 and count is not None:
-                row_ratio=min(1.0,count/wrows)
-                if total and completed is not None and total>10:
-                    obj_ratio=min(1.0,completed/total)
-                    ratio=0.25*obj_ratio+0.75*row_ratio
-                else:
-                    ratio=row_ratio
-                self.pbar.setRange(0,100);self.pbar.setValue(min(98,int(98*ratio)))
-            elif total and completed is not None and phase in ('restore','resume'):
-                self.pbar.setRange(0,100);self.pbar.setValue(min(98,int(98*completed/max(1,total))))
-        if phase=='verify':self.pbar.setRange(0,0)
+        if phase=='confirm' and self.action=='restore':
+            self.progress_title.setText('预检进度')
+            self.set_ratio(self.pbar,self.fraction,1,1,'预检完成，等待核对写入目标。')
+        if active and self.progress_title.text()=='预检进度':
+            self.progress_title.setText('任务进度')
+            self.set_ratio(self.pbar,self.fraction,0,0,'准备写入')
+        if active or phase=='confirm':
+            if phase=='confirm':
+                desc='正在等待续跑确认。' if self.action=='resume' else '任务已预检，正在等待确认。'
+            elif indexing:desc='正在处理索引或整理暂存数据，暂不估算写入时间。'
+            elif table_tail:desc=f'还有 {remaining:,} 张表需要处理，暂不估算写入时间。'
+            elif written:desc='正在完成剩余对象和检查点，随后将独立复核。'
+            elif not count:desc='正在核对目标和处理表结构，等待首批数据。'
+            elif in_main:desc=f'优先写入大表，估时只含该表。本轮已处理 {count:,} / {main_goal:,} 行。'
+            else:desc='正在写入数据，本轮行数含待提交批次。'
+            if rows is not None and (not active or count is None or wrows is None):
+                desc+=f'   备份共 {rows:,} 行。'
+            if active and count is not None and wrows is not None:
+                # Work already on disk counts towards progress, never towards the current rate.
+                combined=max(wrows,rows or 0)
+                maximum=combined or max(total or 1,1)
+                processed=(combined-max(0,wrows-count)) if combined else (completed or 0)
+                processed=min(maximum,max(0,processed))
+                self.progress_title.setText('行进度' if combined else '表进度')
+                if combined and not in_main:
+                    desc+=f'   累计 {processed:,} / {maximum:,} 行。'
+                tooltip=(f'累计已处理 {processed:,} / {maximum:,} 行，包含保留表和已有断点。'
+                         if combined else f'已处理 {processed:,} / {maximum:,} 张表。')
+                self.set_ratio(self.pbar,self.fraction,processed,maximum,tooltip)
+                split=bool(combined and total and total>1)
+                self.table_line.setVisible(split)
+                if split:
+                    self.set_ratio(self.table_bar,self.table_fraction,completed or 0,total,
+                                   f'已处理 {completed or 0:,} / {total:,} 张表。')
+                if stale:
+                    desc=self.waiting_text(time.monotonic())
+                elif not indexing and not written:
+                    desc+=self.budget_text()
+        if phase=='verify':
+            self.table_line.hide()
+            self.progress_title.setText('复核进度')
+            if total and completed:
+                self.set_ratio(self.pbar,self.fraction,completed,total,
+                               f'已复核 {completed:,} / {total:,} 张表。')
+            else:
+                self.fraction.clear()
+                self.pbar.setToolTip('')
+                self.pbar.setRange(0,0)
         if ended:
             self.clock.stop();self.tick()
             self.back.show();self.history.setVisible(phase!='cancelled')
-            self.pbar.setRange(0,100)
+            if self.pbar.maximum()==0:
+                self.pbar.setRange(0,1000)
+                self.pbar.setValue(0)
             if phase=='verified':
-                self.pbar.setValue(100)
+                self.table_line.hide()
+                self.progress_title.setText('复核进度')
+                self.set_ratio(self.pbar,self.fraction,1,1,'本次独立复核已通过。')
                 desc='本次还原检查已通过。请继续核对关键业务指标。'
                 if rows is not None:desc+=f'   备份共 {rows:,} 行。'
+                seconds=state.get('restore_seconds')
+                if self.action!='verify' and seconds and count:
+                    avg=count/seconds
+                    rate=f'{avg:,.0f}' if avg>=1 else '<1'
+                    desc+=f'   本轮还原平均 {rate} 行/s。'
                 self.reason.setText('若指定了 OceanBase 重建表，原表会以 prior 备份表保留。请在业务验收后单独安排清理。'
                                     if self.ocean else '断点已保留在本机，可从任务记录重新复核。')
             else:
@@ -225,23 +462,29 @@ class Live(QWidget):
 
 
 class Help(QWidget):
+    check_updates=Signal()
+
     def __init__(self):
         super().__init__()
         root=box(self)
         area,l=scroll();root.addWidget(area)
         cards=[
-          ('upload','快速导出','用只读账号连接源库，点「选择表」可搜索并勾选普通表。导出前请暂停写入。仅生成基础结构和数据，不含存储过程、权限、触发器和完整的约束定义。压缩文件未加密。导出完成后可转到还原并重新选择目标。'),
-          ('file','选择可信备份','支持单库 UTF-8 SQL、Gzip 与单脚本 ZIP。压缩包会在本机临时展开。Oracle Data Pump 的 DMP 使用 impdp，SQL Server 的 BAK 使用 SSMS，PostgreSQL 专用归档使用 pg_restore。'),
+          ('upload','快速导出','建议使用只读账号。可按表名筛选和反选，导出基础表结构和数据，或只导出表结构。支持的库还能只导出数据。请暂停源库写入。导出文件不含存储过程、权限、触发器和完整约束，压缩文件未加密。'),
+          ('file','选择可信备份','支持单库 UTF-8 SQL、Gzip 与单脚本 ZIP。压缩包会在本机临时展开。预检后点「表清单」查看各表的行数和计划操作。Oracle Data Pump 的 DMP 使用 impdp，SQL Server 的 BAK 使用 SSMS，PostgreSQL 专用归档使用 pg_restore。'),
           ('shield','保护业务数据','仅使用必要权限的业务账号。口令通过本机匿名管道交给当次工作进程，不写入连接记录。勾选受信专网不会自动加密连接。远程访问应核验证书或使用可信隧道。开始前核对磁盘、事务日志、账号权限、目标写入和回退方案。'),
           ('tune','接管已有还原','先确认之前的写入已停止。用“还原选项”精确指定已完成的保留表或分界表。只有 OceanBase MySQL 支持重建指定同名表。旧表和暂存表会占用额外空间。预检通过仅表示已完成检查，实际写入仍需足够权限与资源。'),
           ('past','暂停、续跑和复核','安全暂停会等到已记录的提交边界。通过任务记录重新选择原任务。保持文件、数据库、模式、用户和表策略一致。遇到提交状态不明确、结构或数据变化，程序会停止，请先核对现场。切勿手动修改断点。'),
-          ('chip','管理驱动','驱动中心可获取推荐版本，或选择可信的本地 JAR 和依赖。驱动能读取连接信息，请核对厂商与文件摘要。自检不连接数据库。')]
+          ('chip','管理驱动','驱动中心可获取推荐版本，或选择可信的本地 JAR 和依赖。驱动能读取连接信息，请核对厂商与文件摘要。自检不连接数据库。'),
+          ('refresh','更新客户端','客户端运行且空闲时，每 24 小时向 GitHub 查询一次公开正式版。签名通过后下载，文件核验成功后在窗口内提醒。点「安装并重启」才会替换程序，保留旧版备份。可以关闭自动下载，改用左下角手动检查。')]
         for sym,title,desc in cards:
             card,b=frame('card',m=(20,16,20,18),s=9)
             line=box(h=True,s=9);line.addWidget(symbol(sym,SEA,18));line.addWidget(label(title,'strong'),1)
             b.addLayout(line)
             copy=label(desc,'body',True);copy.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             b.addWidget(copy)
+            if sym=='refresh':
+                self.daily=QCheckBox('每天自动检查并下载更新')
+                b.addWidget(self.daily)
             l.addWidget(card)
         about,a=frame('quiet',m=(12,4,12,10),s=8)
         a.addWidget(label(f'{runtime.WINDOW_TITLE}   {runtime.app_version()}     ·     Python 3.11   /   OpenJDK 21   /   Qt 6','muted',True))
@@ -249,8 +492,8 @@ class Help(QWidget):
         btns.addWidget(button('使用说明','link','file',lambda:self.open('使用说明.md')))
         btns.addWidget(button('查看第三方组件说明','link','file',lambda:self.open('THIRD_PARTY.md')))
         btns.addWidget(button('打开本机任务目录','link','folder',lambda:self.open('profiles')))
-        btns.addWidget(button('获取新版','link','refresh',lambda:QDesktopServices.openUrl(
-            QUrl(runtime.LATEST_RELEASE))))
+        self.update_button=button('检查更新','link','refresh',lambda:self.check_updates.emit())
+        btns.addWidget(self.update_button)
         btns.addStretch()
         a.addLayout(btns);l.addWidget(about)
         l.addStretch()

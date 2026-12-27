@@ -1,12 +1,18 @@
 """Pinned JDBC and embedded SQLite adapters. Never accept arbitrary URLs or driver properties."""
 from contextlib import closing
 from decimal import Decimal
+from functools import lru_cache
+from json.encoder import encode_basestring_ascii as _quote_json
+from operator import call
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
+
+import jdbc_batch
 
 from catalog import PROFILES, route
 from driver_store import selected, fingerprint
@@ -16,6 +22,7 @@ BLOCKED = {"mysql","information_schema","performance_schema","sys","oceanbase","
            "template0","template1","master","tempdb","model","msdb","system","sysaux","sysibm","syscat"}
 PRIVILEGED_USERS = {"sys","system","sysdba","sysadmin"}
 _STARTED = None
+_BATCH_IO = None
 
 
 def checked_name(name, *, service=False):
@@ -71,8 +78,8 @@ def endpoint(a, check_network=True):
     return prefix + "//" + addr + "/" + db
 
 
-def driver_for(key, embedded=False):
-    global _STARTED
+def driver_for(key, embedded=False, *, short_task=False):
+    global _STARTED, _BATCH_IO
     p = PROFILES[key]
     require(p.jars, "No bundled JDBC driver")
     jars, cls = p.jars, p.driver
@@ -80,20 +87,34 @@ def driver_for(key, embedded=False):
         jars, cls = "derby derbyshared", "org.apache.derby.iapi.jdbc.AutoloadedDriver"
     paths, cls = selected(key, jars, cls)
     import jpype
+    helper=jdbc_batch.helper_path()
+    if helper:
+        paths=[helper,*paths]
     if not jpype.isJVMStarted():
         # Disable external classpaths. Derby logs must stay out of the installation directory.
         log = os.devnull
         from runtime import jvm_path
+        # Short-lived desktop workers spend more time compiling hot methods
+        # than they save. Leave full tiered compilation for bulk transfers.
+        startup=("-XX:TieredStopAtLevel=1",) if short_task else ()
         jpype.startJVM(str(jvm_path()), "-Dderby.stream.error.file="+log, "-Djava.awt.headless=true",
                        "-Dfile.encoding=UTF-8", "-XX:-CreateCoredumpOnCrash",
-                       "-Xms16m", "-Xmx512m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=4",
+                       "-Xms16m", "-Xmx512m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=4", *startup,
                        classpath=paths, convertStrings=True, interrupt=False)
         _STARTED = paths
+        if helper:
+            _BATCH_IO=jpype.JClass('io.github.dbturbo.BatchIO')
     require(paths==_STARTED, "Run each driver in a fresh process")
     try:
         cls_obj = jpype.JClass(cls)
         driver = cls_obj()
         require(isinstance(driver, jpype.JClass("java.sql.Driver")), "所选类不是 JDBC 驱动。")
+        if key == "informix" and cls == p.driver:
+            # The driver class loads without BSON. The first metadata query then fails.
+            try:
+                jpype.JClass("org.bson.BSONObject")
+            except Exception:
+                raise Stop("Informix 缺少 BSON 依赖。请在驱动中心安装推荐组合，或同时选择 JDBC 与 BSON 两个 JAR。") from None
         return driver
     except Stop:
         raise
@@ -112,7 +133,7 @@ def probe(key):
     if key == "oceanbase-mysql":
         import pymysql
         return {"available": True, "version": getattr(pymysql, "VERSION_STRING", "PyMySQL")}
-    driver = driver_for(key)
+    driver = driver_for(key,short_task=True)
     require(driver.acceptsURL(endpoint(a, False)), "Driver rejected generated URL")
     return {"available":True, "version":f"{driver.getMajorVersion()}.{driver.getMinorVersion()}"}
 
@@ -129,7 +150,7 @@ def kind(typename):
         return "number"
     if "binary" in t or "blob" in t or t=="bytea":
         return "bytes"
-    if t in {"date","time","timestamp","timestamp without time zone","datetime","datetime2","smalldatetime"}:
+    if t in {"date","datea","time","timestamp","timestamp without time zone","datetime","datetime2","smalldatetime"}:
         return "date"
     return "text"
 
@@ -173,7 +194,25 @@ def field(v, dtype):
 
 
 _MASK_256 = (1 << 256) - 1
-_dumps_compact = json.JSONEncoder(separators=(",", ":")).encode
+
+
+@lru_cache(maxsize=8)
+def _json_field(dtype):
+    """Compile only by column kind. Never cache values from a user's data."""
+    if dtype=="text":
+        return lambda v: "null" if v is None else _quote_json(str(v))
+    if dtype=="number":
+        return lambda v: "null" if v is None else _quote_json(str(v) if type(v) is int else field(v,dtype))
+    if dtype=="boolean":
+        return lambda v: "null" if v is None else ("true" if field(v,dtype) else "false")
+    return lambda v: "null" if v is None else _quote_json(field(v,dtype))
+
+
+def _canonical_row(encoders,row):
+    # This schema contains only strings, booleans and nulls after field().
+    # Preserve the compact ensure_ascii JSON bytes used by earlier checkpoints
+    # and by the independent Java result-set reader.
+    return ("["+",".join(map(call,encoders,row))+"]").encode("ascii")
 
 
 class Totals:
@@ -181,12 +220,12 @@ class Totals:
     def __init__(self, meta):
         self.types = tuple(kind(c[1]) for c in meta)
         self.width = len(self.types)
+        self.encoders=tuple(map(_json_field,self.types))
         self.count = self.sum = 0
 
     def add(self,row):
         require(len(row)==self.width, "Unexpected row shape")
-        vals = [field(v,t) for v,t in zip(row,self.types)]
-        h = int.from_bytes(hashlib.sha256(_dumps_compact(vals).encode()).digest(), "big")
+        h = int.from_bytes(hashlib.sha256(_canonical_row(self.encoders,row)).digest(), "big")
         self.sum = (self.sum + h) & _MASK_256
         self.count += 1
         return row
@@ -195,20 +234,57 @@ class Totals:
         return [self.count, f"{self.sum:064x}"]
 
 
+def _informix_connection(driver, url, props):
+    """Use the dump encoding. Retry only the server's explicit DB locale mismatch."""
+    props.setProperty("DELIMIDENT", "y")
+    props.setProperty("IFX_USEPUT", "1")
+    # A concurrent catalog read can briefly hold a lock during parallel DDL.
+    # Bound waits on this connection only. Never replay a failed INSERT.
+    props.setProperty("IFX_LOCK_MODE_WAIT", "8")
+    props.setProperty("FET_BUF_SIZE", "32767")
+    props.setProperty("CLIENT_LOCALE", "en_us.utf8")
+    props.setProperty("DB_LOCALE", "en_us.utf8")
+    try:
+        return driver.connect(url, props)
+    except Exception as exc:
+        if (getattr(exc, 'getErrorCode', lambda: None)() != -23197 or
+                getattr(exc, 'getSQLState', lambda: None)() != 'IX000'):
+            raise
+    # Preserve the driver's default database locale for existing non-UTF8 targets.
+    props.remove("DB_LOCALE")
+    return driver.connect(url, props)
+
+
+def projected_columns(key,d,meta):
+    # In GaussDB A-mode the DATEA JDBC string includes an era ("... AD").
+    # Project as TIMESTAMP to preserve time-of-day and standardize export and read-back.
+    return ",".join("CAST("+d.q(col[0])+" AS TIMESTAMP)" if key=="gaussdb" and col[1].lower()=="datea"
+                    else d.q(col[0]) for col in meta)
+
+
 def batch_accepted(key,counts,expected):
     if expected<1 or len(counts)!=expected:
         return False
     if all(n in (1,-2) for n in counts):
         return True
-    # This particular openGauss driver uses a leading aggregate in batch mode.
-    # The transaction still has to pass both full-content read-backs.
-    return key=="opengauss" and counts[0]==expected and all(n==0 for n in counts[1:])
+    # Bulk insert drivers can put a total in the first position. Accept only
+    # the observed per-driver tail, and still verify all values on read-back.
+    if key=="informix":
+        return counts[0]==expected and all(n==-2 for n in counts[1:])
+    return key in ("opengauss","gaussdb") and counts[0]==expected and all(n==0 for n in counts[1:])
 
 
-def safe_warnings(obj, *, gauss_ddl=False):
+def safe_warnings(obj, *, gauss_ddl=False, informix_open=False):
     warning = obj.getWarnings()
     while warning is not None:
-        # The openGauss driver maps a successful implicit-index NOTICE to SQLWarning.
+        # Informix reports connection status through SQLWarning. Do not ignore
+        # other SQLSTATEs, server warnings during writes, or mixed warning chains.
+        if (informix_open and warning.getErrorCode()==0
+                and (warning.getSQLState(), str(warning.getMessage())) in {
+                    ("01I01", "Database has transactions"), ("01I04", "Database selected")}):
+            warning=warning.getNextWarning()
+            continue
+        # Both Gauss drivers map a successful implicit-index NOTICE to SQLWarning.
         if not (gauss_ddl and warning.getSQLState()=="00000" and warning.getErrorCode()==0
                 and re.fullmatch(r'CREATE TABLE / (?:PRIMARY KEY|UNIQUE) will create implicit index "[^"\r\n]+" for table "[^"\r\n]+"',
                                  str(warning.getMessage()))):
@@ -217,7 +293,7 @@ def safe_warnings(obj, *, gauss_ddl=False):
 
 
 class JDBC:
-    def __init__(self, a, password, *, memory=False):
+    def __init__(self, a, password, *, memory=False, short_task=False):
         self.key = key = a.engine
         self.profile = p = PROFILES[key]
         self._args = a
@@ -232,7 +308,7 @@ class JDBC:
                 url+=";create=true"
         else:
             url=endpoint(a)
-        driver=driver_for(key,embedded)
+        driver=driver_for(key,embedded,short_task=short_task)
         import jpype
         self.J = jpype.JClass
         props=self.J("java.util.Properties")()
@@ -252,6 +328,15 @@ class JDBC:
             props.setProperty("allowLocalInfile","false")
             props.setProperty("allowMultiQueries","false")
             props.setProperty("connectTimeout","15000")
+        if key=="gaussdb":
+            # Use one batch strategy. The vendor driver exposes two incompatible modes.
+            props.setProperty("batchMode","on")
+            props.setProperty("reWriteBatchedInserts","false")
+            if a.schema:
+                props.setProperty("currentSchema",checked_name(a.schema))
+            props.setProperty("connectTimeout","15")
+        if key=="xugu":
+            props.setProperty("batch_mode","true")
         if key=="oceanbase-oracle":
             props.setProperty("rewriteBatchedStatements","true")
             props.setProperty("useServerPrepStmts","false")
@@ -278,7 +363,10 @@ class JDBC:
                 require(key=="sqlserver","Use a verified tunnel for this engine")
         require(driver.acceptsURL(url), "Unsupported JDBC target")
         try:
-            self.conn=driver.connect(url,props)
+            if key=="informix":
+                self.conn=_informix_connection(driver,url,props)
+            else:
+                self.conn=driver.connect(url,props)
         finally:
             props.clear()
         require(self.conn is not None, "Driver refused target")
@@ -287,6 +375,9 @@ class JDBC:
             product=str(meta.getDatabaseProductName())
             require(re.search(p.product,product,re.I) is not None, "Unexpected database product")
             require(meta.supportsTransactions() and meta.supportsBatchUpdates(), "Transactions or batching unavailable")
+            if key == "informix":
+                safe_warnings(self.conn, informix_open=True)
+                self.conn.clearWarnings()
             self.conn.setAutoCommit(False)
             require(not self.conn.getAutoCommit(),"Explicit transactions unavailable")
             self.cat=self.conn.getCatalog()
@@ -320,7 +411,7 @@ class JDBC:
                     self.execute('SET SCHEMA "'+checked_name(a.schema)+'"')
                     self.schema=self.scalar("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM DUAL")
                 require(self.schema==a.database,"For DM use the exact current schema as database")
-            if key in ("postgresql","mysql","mariadb","tdsql","sqlserver","teledbx","opengauss"):
+            if key in ("postgresql","mysql","mariadb","tdsql","sqlserver","teledbx","opengauss","gaussdb","informix"):
                 require(a.database==self.cat,"Connected catalog mismatch")
             if key=="oceanbase-oracle":
                 mode=self.scalar("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM DUAL")
@@ -340,7 +431,7 @@ class JDBC:
     def execute(self,sql):
         with closing(self.conn.createStatement()) as s:
             s.executeUpdate(sql)
-            safe_warnings(s,gauss_ddl=self.key=='opengauss' and sql.startswith('CREATE TABLE '))
+            safe_warnings(s,gauss_ddl=self.key in ('opengauss','gaussdb') and sql.startswith('CREATE TABLE '))
 
     def scalar(self,sql):
         with closing(self.conn.createStatement()) as s, closing(s.executeQuery(sql)) as rs:
@@ -444,33 +535,37 @@ class JDBC:
 
     def totals(self,d,t,meta):
         totals=Totals(meta)
-        sql="SELECT "+",".join(map(d.q,t.columns))+" FROM "+self.qualified(d,t.name)
+        sql="SELECT "+projected_columns(self.key,d,meta)+" FROM "+self.qualified(d,t.name)
         with closing(self.conn.createStatement()) as s:
             s.setFetchSize(-2147483648 if self.key in {"mysql","tdsql"} else 2048)
             with closing(s.executeQuery(sql)) as rs:
-                types=tuple(enumerate(totals.types,1))
-                get_bytes=rs.getBytes
-                get_bool=rs.getBoolean
-                was_null=rs.wasNull
-                get_dec=rs.getBigDecimal
-                get_str=rs.getString
-                while rs.next():
-                    row=[]
-                    for i,typ in types:
-                        if typ=="bytes":
-                            v=get_bytes(i)
-                            row.append(None if v is None else bytes(v))
-                        elif typ=="boolean":
-                            v=get_bool(i)
-                            row.append(None if was_null() else bool(v))
-                        elif typ=="number":
-                            v=get_dec(i)
-                            row.append(None if v is None else str(v.toPlainString()))
-                        else:
-                            row.append(get_str(i))
-                    totals.add(row)
+                if _BATCH_IO is not None:
+                    result=jdbc_batch.totals(_BATCH_IO,rs,totals.types)
+                else:
+                    types=tuple(enumerate(totals.types,1))
+                    get_bytes=rs.getBytes
+                    get_bool=rs.getBoolean
+                    was_null=rs.wasNull
+                    get_dec=rs.getBigDecimal
+                    get_str=rs.getString
+                    while rs.next():
+                        row=[]
+                        for i,typ in types:
+                            if typ=="bytes":
+                                v=get_bytes(i)
+                                row.append(None if v is None else bytes(v))
+                            elif typ=="boolean":
+                                v=get_bool(i)
+                                row.append(None if was_null() else bool(v))
+                            elif typ=="number":
+                                v=get_dec(i)
+                                row.append(None if v is None else str(v.toPlainString()))
+                            else:
+                                row.append(get_str(i))
+                        totals.add(row)
+                    result=totals.result()
             safe_warnings(s)
-        return totals.result()
+        return result
 
     def write(self,sql,meta,blocks):
         BigDec=self.J("java.math.BigDecimal")
@@ -479,7 +574,9 @@ class JDBC:
         plan=[]
         is_mssql=self.key=="sqlserver"
         for i,col in enumerate(meta,1):
-            jdbc_type=col[2]
+            # GaussDB maps DATEA to JDBC DATE but accepts a time component.
+            # Use the same wire type for nulls, date-only and timed parameters.
+            jdbc_type=93 if self.key=="gaussdb" and col[1].lower()=="datea" else col[2]
             k=kind(col[1])
             plan.append((i,jdbc_type,k,is_mssql and jdbc_type in (-9,-15,-16,2011)))
         with closing(self.conn.prepareStatement(sql)) as stmt:
@@ -493,34 +590,38 @@ class JDBC:
             set_nstr=stmt.setNString
             set_str=stmt.setString
             add_batch=stmt.addBatch
+            types=[col[1] for col in plan]
             for rows in blocks:
-                for row in rows:
-                    for value,(i,jdbc_type,k,use_nstr) in zip(row,plan):
-                        if value is None:
-                            set_null(i,jdbc_type)
-                        elif type(value) is bytes:
-                            set_bytes(i,value)
-                        elif type(value) is bool:
-                            set_bool(i,value)
-                        elif type(value) is Decimal:
-                            set_dec(i,BigDec(str(value)))
-                        elif jdbc_type==91:
-                            set_date(i,Date.valueOf(value))
-                        elif jdbc_type==92:
-                            set_time(i,Time.valueOf(value))
-                        elif jdbc_type==93:
-                            set_ts(i,Stamp.valueOf(value.replace("T"," ") if len(value)>10 else value+" 00:00:00"))
-                        elif k=="number":
-                            set_dec(i,BigDec(value))
-                        elif k=="boolean":
-                            set_bool(i,field(value,"boolean"))
-                        elif k=="bytes":
-                            set_bytes(i,bytes.fromhex(field(value,"bytes")))
-                        elif use_nstr:
-                            set_nstr(i,value)
-                        else:
-                            set_str(i,value)
-                    add_batch()
+                if _BATCH_IO is not None and len(rows)>=16:
+                    _BATCH_IO.bind(stmt,types,jdbc_batch.bind_fields(rows,plan,field))
+                else:
+                    for row in rows:
+                        for value,(i,jdbc_type,k,use_nstr) in zip(row,plan):
+                            if value is None:
+                                set_null(i,jdbc_type)
+                            elif type(value) is bytes:
+                                set_bytes(i,value)
+                            elif type(value) is bool:
+                                set_bool(i,value)
+                            elif type(value) is Decimal or type(value) is int:
+                                set_dec(i,BigDec(str(value)))
+                            elif jdbc_type==91:
+                                set_date(i,Date.valueOf(value))
+                            elif jdbc_type==92:
+                                set_time(i,Time.valueOf(value))
+                            elif jdbc_type==93:
+                                set_ts(i,Stamp.valueOf(value.replace("T"," ") if len(value)>10 else value+" 00:00:00"))
+                            elif k=="number":
+                                set_dec(i,BigDec(value))
+                            elif k=="boolean":
+                                set_bool(i,field(value,"boolean"))
+                            elif k=="bytes":
+                                set_bytes(i,bytes.fromhex(field(value,"bytes")))
+                            elif use_nstr:
+                                set_nstr(i,value)
+                            else:
+                                set_str(i,value)
+                        add_batch()
                 counts=stmt.executeBatch()
                 require(batch_accepted(self.key,counts,len(rows)),"Batch result mismatch")
                 safe_warnings(stmt)
@@ -532,13 +633,9 @@ class JDBC:
         return JDBC(self._args, self._secret, memory=False)
 
     def tune_bulk(self, enable=True):
-        if self.profile.family == "mysql":
-            val = "0" if enable else "1"
-            for stmt in (f"SET SESSION foreign_key_checks={val}", f"SET SESSION unique_checks={val}"):
-                try:
-                    self.execute(stmt)
-                except Exception:
-                    pass
+        # Statement rewriting / native batching is selected when connecting.
+        # Never switch off foreign-key or unique checks for a faster import.
+        pass
 
     def commit(self):
         safe_warnings(self.conn)
@@ -549,10 +646,17 @@ class JDBC:
 
     def close(self):
         self._secret = None
+        # A broken connection may reject rollback and close. Preserve the original
+        # query/commit exception, but still surface cleanup failures on success.
+        original=sys.exception()
         try:
-            self.rollback()
-        finally:
-            self.conn.close()
+            try:
+                self.rollback()
+            finally:
+                self.conn.close()
+        except Exception:
+            if original is None:
+                raise
 
 
 class SQLite:
@@ -616,14 +720,25 @@ class SQLite:
     def write(self,sql,meta,blocks):
         if not self.conn.in_transaction:
             self.conn.execute("BEGIN IMMEDIATE")
+        width=len(meta)
+        prefix,marker,values=sql.rpartition(" VALUES ")
+        # The template is generated by portable.load_table. Keep the original
+        # parameter binding and never splice values into the SQL text.
+        cap=min(512,self.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)//max(1,width))
+        grouped=width>0 and cap>=16 and marker and values=="("+",".join(["?"]*width)+")"
+        if grouped:
+            statement=prefix+marker+",".join([values]*cap)
         for rows in blocks:
-            if any(type(v) is Decimal for v in rows[0]):
-                data=[tuple(str(v) if type(v) is Decimal else v for v in row) for row in rows]
+            if grouped and len(rows)>=16:
+                for first in range(0,len(rows),cap):
+                    chunk=rows[first:first+cap]
+                    command=statement if len(chunk)==cap else prefix+marker+",".join([values]*len(chunk))
+                    args=[str(v) if type(v) is Decimal else v for row in chunk for v in row]
+                    require(self.conn.execute(command,args).rowcount==len(chunk),"Unexpected write count")
             else:
-                data=[tuple(str(v) if type(v) is Decimal else v for v in row)
-                      if any(type(v) is Decimal for v in row) else row for row in rows]
-            require(self.conn.executemany(sql,data).rowcount==len(data), "Unexpected write count")
-            yield len(data)
+                data=(tuple(str(v) if type(v) is Decimal else v for v in row) for row in rows)
+                require(self.conn.executemany(sql,data).rowcount==len(rows),"Unexpected write count")
+            yield len(rows)
 
     def rollback(self):
         self.conn.rollback()

@@ -8,6 +8,7 @@ import zipfile
 import zlib
 
 from dump import Stop, require
+from stage_progress import report
 
 MIB = 1024 * 1024
 RESERVE = 512 * MIB
@@ -63,8 +64,9 @@ def classify(path):
     return "sql"
 
 
-def _copy_limited(source, dest):
+def _copy_limited(source, dest, expected=0):
     total = 0
+    report("unpack", total, expected)
     with dest.open("xb") as out:
         while block := source.read(MIB):
             total += len(block)
@@ -73,6 +75,7 @@ def _copy_limited(source, dest):
                 require(shutil.disk_usage(dest.parent).free >= RESERVE + 32 * MIB,
                         "本机临时盘剩余空间不足。请在空间充足的磁盘解压后再选择 SQL。")
             out.write(block)
+            report("unpack", total, expected)
 
 
 def _unpack(archive, kind, output):
@@ -92,7 +95,7 @@ def _unpack(archive, kind, output):
                         item.file_size + RESERVE <= shutil.disk_usage(output.parent).free,
                         "解压需要足够的临时空间且不能超过 64 GiB。请在本机另行解压。")
                 with z.open(item) as source:
-                    _copy_limited(source, output)
+                    _copy_limited(source, output, item.file_size)
     except (zipfile.BadZipFile, zipfile.LargeZipFile, gzip.BadGzipFile, EOFError,
             zlib.error, NotImplementedError, RuntimeError) as exc:
         if isinstance(exc, Stop):
@@ -103,6 +106,7 @@ def _unpack(archive, kind, output):
 @contextmanager
 def prepare(path):
     """Yield the same decompressed snapshot for preflight, execution and verification."""
+    report("identify")
     archive = Path(path)
     kind = classify(archive)
     if kind == "sql":

@@ -87,6 +87,40 @@ def verified(item):
     return str(p)
 
 
+def preserve_optional(names):
+    """Keep only verified optional drivers on this machine for an in-app upgrade."""
+    if not names:
+        return
+    rows = manifest()
+    root = cache()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(root.resolve() == root, "请核对本机驱动目录。")
+    for name in names:
+        item = rows[name]
+        digest = item["sha256"]
+        require(re.fullmatch("[0-9a-f]{64}", digest) and bundled(item), "请检查内置驱动。")
+        src = Path(verified(item))
+        target = root / digest / "driver.jar"
+        require(target.resolve() == target, "请核对驱动位置。")
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        if not target.exists():
+            raw = src.read_bytes()
+            require(len(raw) == item["size"] and sha256(raw).hexdigest() == digest, "驱动校验失败。")
+            with tempfile.TemporaryDirectory(dir=root) as temp:
+                part = Path(temp) / "pinned.jar"
+                with part.open("xb") as out:
+                    out.write(raw)
+                    out.flush()
+                    os.fsync(out.fileno())
+                try:
+                    os.link(part, target)
+                except FileExistsError:
+                    pass
+        require(target.resolve() == target and target.is_file() and
+                set(target.parent.iterdir()) == {target} and target.stat().st_size == item["size"]
+                and sha256(target.read_bytes()).hexdigest() == digest, "本机已有驱动与内置版本不符。")
+
+
 def pinned_jars(stems):
     return [verified(item) for item in artifacts(stems)]
 
@@ -191,7 +225,9 @@ def use_local(key, request):
     """Bind a reviewed set of bytes to this single worker, not to the saved connection."""
     global _SESSION
     require(_SESSION is None and isinstance(request, dict) and request.get("engine") == key, "驱动与目标不匹配。")
-    folder = tempfile.TemporaryDirectory(prefix="sqlrk-jdbc-")
+    # In desktop workers the process's temporary directory is owned by
+    # Channel. Windows may keep JAR handles open past Python's atexit hooks.
+    folder = tempfile.TemporaryDirectory(prefix="sqlrk-jdbc-", ignore_cleanup_errors=sys.platform == "win32")
     try:
         root = Path(folder.name).resolve()
         require(os.pathsep not in str(root), "本机临时目录不能含有 Java 类路径分隔符。")

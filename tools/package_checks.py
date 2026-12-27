@@ -43,15 +43,25 @@ def archive(target):
             ensure(info['CFBundleShortVersionString']==info['CFBundleVersion']==VERSION and
                    info['CFBundleName']==info['CFBundleDisplayName']==info['CFBundleExecutable']=='DBTurbo' and
                    info['CFBundleIdentifier']=='io.github.sqlrestorekit.desktop','Invalid application metadata')
-            for name in ['MacOS/DBTurbo','Resources/python/bin/python3.11','Resources/java/bin/java']:
+            for name in ['MacOS/DBTurbo','Resources/python/bin/python3.11','Resources/java/bin/java','Resources/assets/updater']:
                 item=z.getinfo(content+name)
                 ensure(item.create_system==3 and (item.external_attr>>16)&0o111,'Mac executable flag not set')
             ensure(set(n for n in names if not n.startswith(root))=={content+t for t in
                    ('Info.plist','MacOS/DBTurbo','_CodeSignature/CodeResources')},'Unexpected bundle layout')
+        helper=z.read(root+('assets/updater.exe' if win else 'assets/updater'))
+        public=(ROOT/'launcher/updater/release.pub').read_bytes().strip()
+        ensure(len(public)>100 and public in helper and b'DBTurbo-update-v1.txt' in helper,'Missing update verifier')
         original=z.read(root+'assets/jdbc/manifest.json')
         ensure(original==driver_manifest(),'JDBC catalog changed')
+        optional=tuple(sorted(PINS[k]['file'] for k in BUNDLED if PINS[k].get('redistribute') is not True))
+        ensure(f'OPTIONAL_JARS = {optional!r}' in z.read(root+'scripts/build_info.py').decode('utf8'),
+               'Wrong offline driver inventory')
+        bridge=z.read(root+'assets/bridge.jar')
+        bridge_sha=hashlib.sha256(bridge).hexdigest()
+        ensure(f'BRIDGE_SHA = "{bridge_sha}"' in z.read(root+'scripts/build_info.py').decode('utf-8'),'Incorrect JDBC helper')
+        ensure(bridge_sha==digest(B/'win/assets/bridge.jar'),'Different JDBC helper across platforms')
         jars=json.loads(original)
-        ensure(len(jars)==25,'Missing drivers')
+        ensure(len(jars)==26,'Missing drivers')
         ensure({key[len(root+'assets/jdbc/'):] for key in names if key.startswith(root+'assets/jdbc/')}=={'manifest.json'}|{PINS[k]['file'] for k in BUNDLED},'Unexpected JDBC file')
         ensure({key[len(root+'scripts/'):] for key in names if key.startswith(root+'scripts/')}==SCRIPTS,'Unexpected scripts')
         for file in [*(ROOT/'source').glob('*.py'), *ENGINE_DIR.glob('*.py')]:

@@ -1,6 +1,6 @@
 """Assemble the three runtime trees from byte-pinned inputs."""
 from pathlib import Path, PurePosixPath
-import argparse, hashlib, json, os, re, shutil, sys, tarfile, zipfile
+import argparse, hashlib, json, os, re, shutil, sys, tarfile, zipfile, subprocess, tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 B=ROOT/'build'
@@ -123,7 +123,7 @@ def wheel_entry(name):
 def driver_manifest():
     jars={item['file']:dict(sha256=item['sha256'],size=item['size'],source=item['maven'])
           for item in PINS.values() if 'maven' in item}
-    if len(jars)!=25: raise ValueError('Unexpected JDBC catalog')
+    if len(jars)!=26: raise ValueError('Unexpected JDBC catalog')
     return (json.dumps(jars,indent=2,sort_keys=True)+'\n').encode('utf8')
 
 
@@ -168,6 +168,26 @@ def licenses(stage):
                     safe(folder,jar.stem+'-'+suffix).write_bytes(z.read(entry))
 
 
+def batch_jar(stage):
+    """Build one platform-neutral helper. The client only needs its included JRE."""
+    home=os.environ.get('JAVA_HOME')
+    compiler=Path(home)/'bin'/('javac.exe' if os.name=='nt' else 'javac') if home else None
+    javac=str(compiler) if compiler and compiler.is_file() else shutil.which('javac')
+    if not javac:
+        raise RuntimeError('Set JAVA_HOME to a JDK 17 or newer to build the JDBC helper')
+    target=stage/'assets/bridge.jar'
+    target.parent.mkdir(parents=True,exist_ok=True)
+    if target.resolve()!=target:
+        raise ValueError('Unsafe JDBC helper path')
+    with tempfile.TemporaryDirectory(dir=B) as tmp:
+        subprocess.run([javac,'--release','17','-encoding','UTF-8','-g:none','-proc:none',
+                        '-classpath',tmp,'-d',tmp,str(ROOT/'tools/java/BatchIO.java')],check=True)
+        entry='io/github/dbturbo/BatchIO.class'
+        with zipfile.ZipFile(target,'w') as jar:
+            jar.writestr(zipfile.ZipInfo(entry), (Path(tmp)/entry).read_bytes())
+    return digest(target)
+
+
 def engine_files(stage):
     licenses(stage)
     jdbc=stage/'assets/jdbc'
@@ -184,8 +204,11 @@ def engine_files(stage):
             if file.name in seen or file.resolve()!=file: raise ValueError('Invalid module '+file.name)
             seen.add(file.name)
             shutil.copyfile(file,scripts/file.name)
+    bridge=batch_jar(stage)
+    optional=tuple(sorted(PINS[k]['file'] for k in BUNDLED if PINS[k].get('redistribute') is not True))
     (scripts/'build_info.py').write_text(
-        f'VERSION = "{VERSION}"\nLOCK_SHA = "{hashlib.sha256(manifest).hexdigest()}"\n',
+        f'VERSION = "{VERSION}"\nLOCK_SHA = "{hashlib.sha256(manifest).hexdigest()}"\nBRIDGE_SHA = "{bridge}"\n'
+        f'OPTIONAL_JARS = {optional!r}\n',
         encoding='utf-8',newline='\n')
     shutil.copyfile(ROOT/'docs/示例/SQLite试用.sql',stage/'assets/example.sql')
     shutil.copyfile(ROOT/'LICENSE',stage/'LICENSE')

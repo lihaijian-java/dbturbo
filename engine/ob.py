@@ -5,14 +5,24 @@ import re
 import secrets
 import ssl
 import threading
+import time
 
+import stage_progress
 from dump import Stop, require, ident
+from write_budget import connection_lost
 
-_LEADING_COMMENTS = re.compile(r'^(?:\s+|/\*(?!\+).*?\*/|--[^\n]*\n|#[^\n]*\n)+', re.S)
-_READONLY_PREFIX = re.compile(r'^(?:SHOW|DESC|DESCRIBE|EXPLAIN|HELP|USE|SET)\b', re.I)
-_SELECT_WRITE = re.compile(r'\b(?:FOR\s+UPDATE|LOCK\s+IN\s+SHARE\s+MODE|INTO\s+OUTFILE|INTO\s+DUMPFILE)\b', re.I)
+# The session monitor only sees a snapshot. A missing query is inconclusive.
+# Strip quoted literals/identifiers and ordinary comments before classifying locks.
+_SESSION_PART = re.compile(
+    r"'(?:''|\\.|[^'\\])*+'|"+r'"(?:""|\\.|[^"\\])*+"|'+
+    r'`(?:``|[^`])*+`|/\*(?![!])(?:[^*]|\*(?!/))*+\*/|(?:--(?=\s)|#)[^\r\n]*', re.S)
+_SELECT_WRITE = re.compile(
+    r'\b(?:FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE|INTO|GET_LOCK|RELEASE_LOCK|'
+    r'INSERT|UPDATE|DELETE|REPLACE|MERGE|ALTER|CREATE|DROP|TRUNCATE|RENAME|CALL|LOAD|NEXTVAL)\b|:=', re.I)
+_QUERY_COMMANDS = {'query', 'execute', 'prepare', 'stmt_execute', 'stmt_prepare'}
 _BENIGN_COMMANDS = {'sleep', 'daemon', 'binlog dump', 'binlog dump gtid', 'field list',
-                    'init db', 'ping', 'statistics', 'connect', 'processlist'}
+                    'init db', 'ping', 'statistics', 'connect', 'processlist',
+                    'stmt_close', 'close stmt', 'stmt_reset', 'reset stmt'}
 _MYSQL_TSV_ESC = {
     ord('0'): b'\\0', ord('b'): b'\\b', ord('n'): b'\\n', ord('r'): b'\\r',
     ord('t'): b'\\t', ord('Z'): b'\x1a', ord("'"): b"'", ord('"'): b'"', ord('\\'): b'\\\\',
@@ -23,16 +33,17 @@ def _is_readonly_session(command, info):
     cmd = str(command or '').strip().lower()
     if cmd in _BENIGN_COMMANDS:
         return True
-    if cmd != 'query':
+    if cmd not in _QUERY_COMMANDS or not isinstance(info, str) or not info.strip():
         return False
-    if info is None:
+    sql = _SESSION_PART.sub(lambda m: ' ? ' if m[0][0] in "'\"`" else ' ', info).strip()
+    sql = sql.removesuffix(';').strip()
+    if not sql or any(x in sql for x in (';', '/*', '*/', "'", '"', '`')):
+        return False
+    if re.match(r'^(?:SHOW|DESC|DESCRIBE|HELP|USE)\b', sql, re.I):
         return True
-    sql = _LEADING_COMMENTS.sub('', str(info)).strip()
-    if not sql:
+    if re.fullmatch(r'SET\s+(?:NAMES|CHARACTER\s+SET)\s+[\w?]+(?:\s+COLLATE\s+[\w?]+)?', sql, re.I):
         return True
-    if _READONLY_PREFIX.match(sql):
-        return True
-    if sql[:6].upper() == 'SELECT' and (len(sql) == 6 or not sql[6].isalnum() and sql[6] != '_'):
+    if re.match(r'^(?:EXPLAIN\s+)?(?:SELECT|WITH)\b', sql, re.I):
         return _SELECT_WRITE.search(sql) is None
     return False
 
@@ -193,23 +204,9 @@ def to_tsv(values,width,rows):
 
 
 def packets(table,f,start,limit,max_bytes=16*1024**2):
-    cap=min(limit,max_bytes)
-    parts=[]
-    size=rows=0
-    cols=None
-    for i in range(start,len(table.batches)):
-        b=table.batches[i]
-        require(b.size<=limit,'Single INSERT exceeds packet limit; re-export smaller batches')
-        if parts and (cols!=b.cols or size+b.size>cap):
-            yield i,cols,rows,b',\n'.join(parts)
-            parts=[]
-            size=rows=0
-        cols=b.cols
-        parts.append(table.read(f,b))
-        size+=b.size
-        rows+=b.rows
-    if parts:
-        yield len(table.batches),cols,rows,b',\n'.join(parts)
+    ranges=[(start,len(table.batches))]
+    for _,end,cols,rows,values in packets_for_ranges(table,f,ranges,limit,max_bytes):
+        yield end,cols,rows,values
 
 
 def packets_for_ranges(table,f,ranges,limit,max_bytes=2*1024**2):
@@ -220,18 +217,17 @@ def packets_for_ranges(table,f,ranges,limit,max_bytes=2*1024**2):
         size=rows=0
         cols=None
         p_start=r_start
-        for i in range(r_start,r_end):
-            b=table.batches[i]
-            require(b.size<=limit,'Single INSERT exceeds packet limit; re-export smaller batches')
-            if parts and (cols!=b.cols or size+b.size>cap):
+        source=table.values(f,r_start,r_end,limit)
+        for i,(length,columns,count,values) in enumerate(source,r_start):
+            if parts and (cols!=columns or size+2+length>cap or rows+count>8192):
                 yield p_start,i,cols,rows,b',\n'.join(parts)
                 parts=[]
                 size=rows=0
                 p_start=i
-            cols=b.cols
-            parts.append(table.read(f,b))
-            size+=b.size
-            rows+=b.rows
+            cols=columns
+            parts.append(values)
+            size+=length+(2 if len(parts)>1 else 0)
+            rows+=count
         if parts:
             yield p_start,r_end,cols,rows,b',\n'.join(parts)
 
@@ -275,12 +271,8 @@ class DB:
         self.cur.execute('SET SESSION sql_mode=%s',(','.join(sorted(modes)),))
         self.cur.execute('SET SESSION ob_query_timeout=3600000000')
         self.cur.execute('SET SESSION ob_trx_timeout=3600000000')
-        if not readonly:
-            for stmt in ('SET SESSION foreign_key_checks=0', 'SET SESSION unique_checks=0'):
-                try:
-                    self.cur.execute(stmt)
-                except Exception:
-                    pass
+        # Keep the tenant's integrity checks enabled. Use concurrent packets
+        # and batched catalog reads to improve throughput.
         self.limit=min(32*1024**2,int(row[5])-65536)
         require(self.limit>0,'max_allowed_packet too small')
         if a.local:
@@ -289,6 +281,15 @@ class DB:
 
     def clone(self):
         return DB(self._args, self._secret, readonly=self._readonly)
+
+    def begin_writes(self,pool):
+        from write_budget import WriteBudget
+        budget=WriteBudget(len(pool))
+        budget.next_sample=time.monotonic()+3
+        budget.sample(self)
+        for conn in pool:
+            conn.write_budget=budget
+        return budget
 
     def all(self,sql,params=None):
         self.cur.execute(sql,params)
@@ -306,12 +307,27 @@ class DB:
 
     def objects(self):
         result={}
+        spellings={}
         for n,kind in self.all(
             'SELECT TABLE_NAME,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()'):
             k=str(n).lower()
             require(k not in result,'Ambiguous case-only object name: '+k)
             result[k]=kind
+            spellings[k]=str(n)
+        self._catalog_spellings=spellings
         return result
+
+    def _catalog_name(self,name):
+        # A function on TABLE_NAME prevents OceanBase from narrowing the
+        # COLUMNS scan. Respect the actual catalog spelling in all three modes.
+        case=getattr(self,'lower_case',0)
+        if case==1:
+            return name.lower()
+        if case==2:
+            if not hasattr(self,'_catalog_spellings'):
+                self.objects()
+            return self._catalog_spellings.get(name.lower(),name)
+        return name
 
     def ids(self,*names):
         # oceanbase.DBA_OBJECTS only scans logical tables (~4.5x faster than DBA_OB_TABLE_LOCATIONS
@@ -330,7 +346,9 @@ class DB:
                 return result
             except Stop:
                 raise
-            except Exception:
+            except Exception as exc:
+                if connection_lost(exc):
+                    raise
                 self._use_dba_objects=False
         q='SELECT DISTINCT LOWER(table_name),table_id FROM oceanbase.DBA_OB_TABLE_LOCATIONS WHERE database_name=DATABASE()'
         if params:
@@ -345,17 +363,28 @@ class DB:
     def quiet(self,exclude_ids=None):
         own=set(exclude_ids or ())
         own.add(self.conn_id)
-        rows=self.all(
-            "SELECT id,command,info FROM information_schema.PROCESSLIST WHERE "
-            "db=DATABASE() AND id<>CONNECTION_ID() AND command NOT IN ('Sleep','Daemon','Binlog Dump','Binlog Dump GTID')")
-        for sid,cmd,info in rows:
-            try:
-                if int(sid) in own:
+        for delay in (0, 0.10, 0.25, 0.50):
+            if delay:
+                time.sleep(delay)
+            rows=self.all(
+                "SELECT id,command,info FROM information_schema.PROCESSLIST WHERE "
+                "db=DATABASE() AND id<>CONNECTION_ID() AND command NOT IN ('Sleep','Daemon','Binlog Dump','Binlog Dump GTID')")
+            uncertain=False
+            for sid,cmd,info in rows:
+                try:
+                    if int(sid) in own:
+                        continue
+                except (TypeError,ValueError):
+                    pass
+                if _is_readonly_session(cmd,info):
                     continue
-            except (TypeError,ValueError):
-                pass
-            if not _is_readonly_session(cmd,info):
+                if str(cmd).strip().lower() in _QUERY_COMMANDS and not str(info or '').strip():
+                    uncertain=True
+                    continue
                 raise Stop('Another target session is active. Stop external writers with authorization first')
+            if not uncertain:
+                return
+        raise Stop('Cannot classify another target session. Check for concurrent writers before resuming.')
 
     def dependencies(self):
         return {r[0].lower() for r in self.all(
@@ -368,39 +397,70 @@ class DB:
         return int(self.one('SELECT COUNT(*) FROM '+ident(name))[0])
 
     def bulk_check_empty(self,names,batch_size=40):
-        """Return names that are NOT empty using batched EXISTS queries."""
+        """Exact counts for empty tables avoid thousands of scalar subqueries."""
         non_empty=[]
         items=list(names)
         for i in range(0,len(items),batch_size):
             chunk=items[i:i+batch_size]
-            parts=[f"SELECT %s AS n, EXISTS(SELECT 1 FROM {ident(name)} LIMIT 1) AS e" for name in chunk]
-            for name,has_row in self.all(' UNION ALL '.join(parts),tuple(chunk)):
+            parts=[f"SELECT %s AS n, COUNT(*) AS e FROM {ident(name)}" for name in chunk]
+            rows=self.all(' UNION ALL '.join(parts),tuple(chunk))
+            require(len(rows)==len(chunk) and {name for name,_ in rows}==set(chunk),
+                    'Incomplete empty-table verification result')
+            for name,has_row in rows:
                 if int(has_row):
                     non_empty.append(name)
         return non_empty
 
+    def bulk_check_counts(self,items,batch_size=24):
+        """Keep exact COUNTs, but amortize round trips for small tables."""
+        for pos in range(0,len(items),batch_size):
+            group=items[pos:pos+batch_size]
+            want=dict(group)
+            sql=' UNION ALL '.join('SELECT %s AS n, COUNT(*) AS c FROM '+ident(name)
+                                    for name,_ in group)
+            rows=self.all(sql,tuple(want))
+            require(len(rows)==len(want) and {name:int(n) for name,n in rows}==want,
+                    'Completed small-table count drift')
+
     def structure(self,name,t):
+        if name.lower()==t.name.lower():
+            name=t.name
+        name=self._catalog_name(name)
         cols=self.all("SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA,COLLATION_NAME "
-            "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND LOWER(TABLE_NAME)=LOWER(%s) "
+            "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s "
             "ORDER BY ORDINAL_POSITION",(name,))
         require(tuple(c[0].lower() for c in cols)==tuple(c.lower() for c in t.columns),
                 'Column layout mismatch: '+name)
         indexes=self.all("SELECT INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,SUB_PART "
-            "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND LOWER(TABLE_NAME)=LOWER(%s) "
+            "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s "
             "ORDER BY INDEX_NAME,SEQ_IN_INDEX",(name,))
         return hashlib.sha256(repr((list(cols),list(indexes))).encode()).hexdigest()
 
     def bulk_structures(self,tables_map):
-        """Fetch column & index signatures for many tables in just 2 catalog queries."""
+        """Read only the requested catalog names. Bound both SQL and response size."""
+        if not tables_map:
+            return {}
+        if len(tables_map)>512:
+            result={}
+            items=list(tables_map.items())
+            stage_progress.report("structure",0,len(items))
+            for begin in range(0,len(items),512):
+                result.update(self.bulk_structures(dict(items[begin:begin+512])))
+                stage_progress.report("structure",min(begin+512,len(items)),len(items))
+            return result
+        params=tuple(self._catalog_name(t.name) for t in tables_map.values())
+        clause=' AND TABLE_NAME IN ('+','.join(['%s']*len(params))+')'
         cols_by={}
         for row in self.all(
             "SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA,COLLATION_NAME "
-            "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,ORDINAL_POSITION"):
+            "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()"+clause+
+            " ORDER BY TABLE_NAME,ORDINAL_POSITION",params):
             cols_by.setdefault(str(row[0]).lower(),[]).append(row[1:])
         idx_by={}
         for row in self.all(
             "SELECT TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,SUB_PART "
-            "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX"):
+            "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE()"+clause+
+            " ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX",params):
             idx_by.setdefault(str(row[0]).lower(),[]).append(row[1:])
         sigs={}
         for k,t in tables_map.items():
@@ -419,7 +479,9 @@ class DB:
             try:
                 self.execute('ALTER TABLE '+qname+' '+', '.join('ADD '+c for c in clauses))
                 return
-            except Exception:
+            except Exception as exc:
+                if connection_lost(exc):
+                    raise
                 existing={str(r[2]).lower() for r in self.all('SHOW INDEX FROM '+qname)}
                 for clause in clauses:
                     m=re.match(r'(?:UNIQUE\s+)?(?:KEY|INDEX)\s+`?([^`\s(]+)`?',clause,re.I)

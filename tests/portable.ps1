@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $version = (Get-Content -Raw -LiteralPath (Join-Path $root 'VERSION')).Trim()
 $flavor = if ($env:SQLRK_ALL_DRIVERS -eq '1') {'offline'} else {'public'}
-$expectedJars = if ($flavor -eq 'offline') {25} else {18}
+$expectedJars = if ($flavor -eq 'offline') {26} else {18}
 $expectedMissing = if ($flavor -eq 'offline') {0} else {7}
 $exe = Join-Path $root "dist\$flavor\$version\DBTurbo-windows-x64.exe"
 $base = Join-Path $root ('build\验收 ' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -54,6 +54,12 @@ try {
     if ($clean.code -ne 0 -or $clean.data.driverFiles -ne $expectedJars -or $clean.data.status -ne 'passed' -or
         $clean.data.missing.Count -ne $expectedMissing) { throw 'Clean offline startup check failed' }
     Write-Output "PASS clean $flavor package, $expectedJars drivers, $expectedMissing optional"
+    foreach ($targetVersion in @($version,"$version.0")) {
+        $checkUpdate=Start-Process -WindowStyle Hidden -FilePath $testExe -WorkingDirectory $base -ArgumentList @('--update-check',$targetVersion) -PassThru -Wait
+        $expectedCode=if ($targetVersion -ceq $version) {0} else {64}
+        if ($checkUpdate.ExitCode -ne $expectedCode) {throw 'Update candidate start check failed'}
+    }
+    $output.updateProbe=$true
     if ($NativeWindow) {
         $fresh=@(Get-ChildItem -LiteralPath (Join-Path $storage 'versions') -Directory)
         if ($fresh.Count -ne 1) {throw 'Unexpected clean environment'}
@@ -80,7 +86,7 @@ try {
         $check=$run.data
         $loaded=@($check.probes.psobject.Properties | Where-Object { $_.Value -eq $true })
         Write-Output "Round $round result $($run.code) $($check.status) loaded $($loaded.Count) in $($run.seconds)s"
-        if ($run.code -ne 0 -or $check.status -ne 'passed' -or $loaded.Count -ne 28 -or -not $check.sqlite -or -not $check.gui -or $check.driverFiles -ne 25) {
+        if ($run.code -ne 0 -or $check.status -ne 'passed' -or $loaded.Count -ne 28 -or -not $check.sqlite -or -not $check.gui -or $check.driverFiles -ne 26) {
             throw "Self-test failed at $($check.stage) $($check.error)"
         }
         $versions=@(Get-ChildItem -LiteralPath (Join-Path $storage 'versions') -Directory)
@@ -122,6 +128,9 @@ try {
         }
         & $python -I -S -B -X utf8 tests/ui_trial.py $image --tcp
         if ($LASTEXITCODE) {throw 'Isolated user interface test failed'}
+        & $python -I -S -B -X utf8 tests/update_trial.py $image
+        if ($LASTEXITCODE) {throw 'Update dialog test failed'}
+        $output.updateDialog=$true
         & $python -I -S -B -X utf8 tests/export_trial.py $image
         if ($LASTEXITCODE) {throw 'Export round-trip tests failed'}
         $output.exportTests=$true

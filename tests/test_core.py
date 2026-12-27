@@ -72,7 +72,10 @@ class Inputs(unittest.TestCase):
     def test_public_lock(self):
         items = json.loads((ROOT / "tools/pins.json").read_bytes())
         rows = [p for p in items.values() if "maven" in p]
-        self.assertEqual(25, len(rows))
+        self.assertEqual(26, len(rows))
+        self.assertEqual(['jdbc', 'bson'], PROFILES['informix'].jars.split())
+        self.assertEqual('org.mongodb:bson:3.8.0', items['jdbc-bson']['maven'])
+        self.assertFalse(items['jdbc-bson']['redistribute'])
         self.assertEqual(18, sum(p["redistribute"] for p in rows))
         self.assertEqual(28, len(PROFILES))
         self.assertEqual(26, sum(route(k) == "jdbc" for k in PROFILES))

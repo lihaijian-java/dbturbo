@@ -1,4 +1,4 @@
-"""Bootstrap for the desktop distribution. No pip, JVM lookup or network update."""
+"""Bootstrap for the desktop distribution. No pip or external JVM lookup."""
 from pathlib import Path
 import os, sys
 

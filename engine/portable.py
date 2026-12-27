@@ -1,4 +1,5 @@
-"""Portable restore. Check every object before DDL, hold one transaction per table."""
+"""Portable restore. Validate before DDL. Use whole tables or isolated staged transactions."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -8,8 +9,10 @@ import time
 
 from connections import JDBC, SQLite, Totals, signature
 from dump import Stop, require, parsed_backup
-from job import emit, policy, Journal, WriteMeter
+from job import emit, policy, Journal, WriteMeter, VerifyMeter, grow_pool
 from logical import Logical
+import xugu_stage
+import stage_progress
 
 
 def expected(d,t,meta):
@@ -43,68 +46,127 @@ def snapshot(db,d,t,mode,checkpoint=None):
 
 
 def index_sql(db,d,t):
-    for unique,index,cols in t.indexes:
-        prefix="CREATE UNIQUE INDEX " if unique else "CREATE INDEX "
-        yield prefix+d.q(index)+" ON "+db.qualified(d,t.name)+" ("+",".join(map(d.q,cols))+")"
+    # The same generator serves JDBC, SQLite and staged Xugu tables.
+    # Avoid forcing two UI receipts per tiny table in a many-table dump.
+    notify=t.indexes and t.rows>=10_000
+    if notify:
+        emit(indexing=True)
+    try:
+        for unique,index,cols in t.indexes:
+            prefix="CREATE UNIQUE INDEX " if unique else "CREATE INDEX "
+            yield prefix+d.q(index)+" ON "+db.qualified(d,t.name)+" ("+",".join(map(d.q,cols))+")"
+    finally:
+        if notify:
+            emit(indexed=True)
+
+
+def row_batches(source,totals,limit):
+    batch=[]
+    size=0
+    for row in source:
+        batch.append(totals.add(row))
+        for value in row:
+            size+=len(value)*4 if isinstance(value,(str,bytes)) else 24
+        if len(batch)>=limit or size>=8*1024*1024:
+            yield batch
+            batch=[]
+            size=0
+    if batch:
+        yield batch
 
 
 def blocks(d,t,totals,limit):
-    batch=[]
-    size=0
     with closing(d.rows(t)) as source:
-        for row in source:
-            batch.append(totals.add(row))
-            size+=sum(len(v)*4 if isinstance(v,(str,bytes)) else 24 for v in row)
-            if len(batch)>=limit or size>=8*1024*1024:
-                yield batch
-                batch=[]
-                size=0
-        if batch:
-            yield batch
+        yield from row_batches(source,totals,limit)
+
+
+def write_blocks(d,t,totals,limit,pipeline):
+    """Overlap the next digest-checked block with driver I/O. One future per writer."""
+    with closing(blocks(d,t,totals,limit)) as source:
+        if not pipeline:
+            yield from source
+            return
+        # The reader never owns a database connection or a journal. Closing this
+        # generator (including on a failed write) waits for the single read to exit.
+        with ThreadPoolExecutor(max_workers=1,thread_name_prefix="restore-reader") as reader:
+            pending=reader.submit(next,source,None)
+            while (chunk:=pending.result()) is not None:
+                pending=reader.submit(next,source,None)
+                yield chunk
 
 
 def load_table(db,d,t,k,j,s,a,progress):
+    if db.key=="xugu" and t.rows>xugu_stage.LIMIT and not d.data_only:
+        return xugu_stage.load(db,d,t,k,j,s,a,progress,row_batches,index_sql)
     dest=db.qualified(d,t.name)
+    fresh=not s and not d.data_only
     if not s:
-        if not d.data_only:
+        if fresh:
             j.update(k,s,"creating",rows=0)
             db.execute(t.create(dest))
             db.commit()
-        shape,_=snapshot(db,d,t,"empty")
+        meta=db.columns(d,t)
+        if d.data_only:
+            db.guard_existing(d,t)
+        shape=db.shape(d,t,meta)
+        require(db.count(d,t)==0,"Target no longer empty or changed")
+        if db.key=="derby":
+            # Derby can write system statements while compiling getIndexInfo.
+            # End this metadata-only transaction before handing off to DML.
+            db.commit()
+        if fresh and t.rows==0 and not t.indexes:
+            # CREATE is already committed. The final verification will check this
+            # catalog signature and emptiness again; no empty DML transaction.
+            j.update(k,s,"done",rows=0,shape=shape,totals=[0,"0"*64])
+            return
         j.update(k,s,"empty",rows=0,shape=shape)
-    require(s["phase"]=="empty", "Ambiguous table state; inspect locally")
-    meta=db.columns(d,t)
-    if d.data_only or (s.get("recovered") and (db.key in {"mysql","mariadb","tdsql","postgresql","sqlite"})):
-        db.guard_existing(d,t)
-    require(db.shape(d,t,meta)==s["shape"] and db.count(d,t)==0, "Target no longer empty or changed")
+    else:
+        require(s["phase"]=="empty", "Ambiguous table state; inspect locally")
+        meta=db.columns(d,t)
+        if d.data_only or (s.get("recovered") and db.key in {"mysql","mariadb","tdsql","postgresql","sqlite"}):
+            db.guard_existing(d,t)
+        require(db.shape(d,t,meta)==s["shape"] and db.count(d,t)==0, "Target no longer empty or changed")
     sql=("INSERT INTO "+dest+" ("+",".join(map(d.q,t.columns))+") VALUES ("+
          ",".join(["?"]*len(t.columns))+")")
     src=Totals(meta)
     j.update(k,s,"loading",rows=0)
     try:
         if t.rows > 0:
-            with closing(blocks(d,t,src,a.batch_size)) as source, closing(db.write(sql,meta,source)) as writes:
+            pipeline=db.key!="sqlite" and t.rows>=max(10000,a.batch_size*2) and a.batch_size>=128
+            with closing(write_blocks(d,t,src,a.batch_size,pipeline)) as source, closing(db.write(sql,meta,source)) as writes:
                 for n in writes:
                     progress(n)
         require(src.count==t.rows and db.count(d,t)==t.rows, "Row count check before commit failed")
-    except BaseException:
-        db.rollback()
+    except BaseException as failure:
+        try:
+            db.rollback()
+        except Exception:
+            # A disconnected driver cannot confirm the rollback. Retain
+            # "loading" and the original failure, never publish an empty state.
+            raise Stop("批次写入失败，无法确认回滚。请检查数据库连接和目标表，保留断点后从任务记录复核。") from failure
         # No commit was issued. Resume will verify emptiness and structure again.
         j.record(k,s,"empty",immediate=True,rows=0)
         raise
     j.update(k,s,"committing",totals=src.result())
+    # SQLite index creation is transactional. Publish the table with its indexes
+    # in one commit. Other dialects may implicitly commit on DDL.
+    inline_indexes=db.key=="sqlite" and not d.data_only and t.indexes
+    if inline_indexes:
+        for idx_stmt in index_sql(db,d,t):
+            db.execute(idx_stmt)
     db.commit()
-    # Defer secondary indexes until after data load to avoid per-row B-tree maintenance.
-    if not d.data_only and t.indexes:
+    if not d.data_only and t.indexes and not inline_indexes:
         for idx_stmt in index_sql(db,d,t):
             db.execute(idx_stmt)
         db.commit()
     final_shape=db.shape(d,t,meta)
     require(db.count(d,t)==t.rows, "Post-commit row count check failed")
+    if db.key=="derby":
+        db.commit()
     j.update(k,s,"done",rows=t.rows,shape=final_shape,totals=src.result())
 
 
-def _parallel_verify_done(pool, d, items):
+def _parallel_verify_done(pool, d, items, meter=None):
     """Verify completed tables concurrently across pooled JDBC connections."""
     q = queue.Queue()
     for item in items:
@@ -121,6 +183,8 @@ def _parallel_verify_done(pool, d, items):
             try:
                 snapshot(wdb, d, t, "done", s)
                 wdb.rollback()
+                if meter:
+                    meter.add()
             except Stop as exc:
                 stop.set()
                 err.append(Stop(f"Object {number}: {exc}"))
@@ -160,7 +224,9 @@ def execute(db,d,a,j=None):
                 require(job.get("complete"), "Restore unfinished, use status")
     workers = max(1, min(int(getattr(a, "parallel", 4) or 4), 16))
     can_parallel = workers > 1 and bool(getattr(db, "can_clone", False))
+    stage_progress.report("catalog")
     names=db.names()
+    stage_progress.report("objects",0,len(d.tables))
     states={}
     pending=[]
     done_checks=[]
@@ -169,7 +235,10 @@ def execute(db,d,a,j=None):
         phase=s.get("phase")
         states[k]=s
         try:
-            if phase=="done" or actions[k]=="keep" or d.data_only or s:
+            if "stage" in s:
+                require(actions[k]=="new","Unexpected staging policy")
+                xugu_stage.check_stage(db,d,t,s,names)
+            elif phase=="done" or actions[k]=="keep" or d.data_only or s:
                 require(names.get(k)==t.name, "Expected base table not found or ambiguous")
                 if phase=="done":
                     done_checks.append((number,k,t,s))
@@ -186,16 +255,19 @@ def execute(db,d,a,j=None):
                 require(not verify and not job.get("complete"),"Missing completed checkpoint")
                 if actions[k]!="keep":
                     pending.append(k)
+            stage_progress.report("objects",number,len(d.tables))
         except Stop as exc:
             raise Stop(f"Object {number}: {exc}") from None
 
+    meter=VerifyMeter(len(d.tables)) if verify else None
     if done_checks:
-        if can_parallel and len(done_checks) > 3:
+        # Derby's network metadata calls share SYSSTATEMENTS locks. Keep
+        # parallel writes, but never wait on a second catalog reader here.
+        if can_parallel and len(done_checks) > 3 and db.key!="derby":
             vpool = [db]
             try:
-                for _ in range(min(workers, len(done_checks)) - 1):
-                    vpool.append(db.clone())
-                _parallel_verify_done(vpool, d, done_checks)
+                grow_pool(vpool,min(workers,len(done_checks)))
+                _parallel_verify_done(vpool, d, done_checks, meter)
             finally:
                 for c in vpool[1:]:
                     try:
@@ -206,9 +278,13 @@ def execute(db,d,a,j=None):
             for number,k,t,s in done_checks:
                 try:
                     snapshot(db,d,t,"done",s)
+                    if meter:
+                        meter.add()
                 except Stop as exc:
                     raise Stop(f"Object {number}: {exc}") from None
     db.rollback()
+    if meter:
+        require(meter.checked==meter.total,"Incomplete independent verification")
     if preflight or verify:
         emit(phase="verified" if verify else "preflight", tables=len(d.tables),rows=total,
              data_checksum="matched" if verify else "existing-objects-only",pending=len(pending))
@@ -223,17 +299,20 @@ def execute(db,d,a,j=None):
             pass
     start=last=time.monotonic()
     written=0
-    needed=sum(d.tables[k].rows for k in pending)
-    meter=WriteMeter(needed,start)
+    left={k:d.tables[k].rows-(states[k]["rows"] if "stage" in states[k] else 0) for k in pending}
+    needed=sum(left.values())
+    meter=WriteMeter(needed,start,pending=left.items())
     progress_lock=threading.Lock()
 
-    def progress(n):
+    def progress(key,n):
         nonlocal written,last
         with progress_lock:
             written+=n
             now=time.monotonic()
+            if n:
+                meter.received(key,written,now)
             if now-last>=2:
-                snap=meter.read(written,now)
+                snap=meter.read(written,now,completed=completed,tables=len(d.tables))
                 last=now
             else:
                 return
@@ -252,6 +331,8 @@ def execute(db,d,a,j=None):
         else:
             todo.append((idx,k,t,s))
 
+    emit(phase="committed",objects=completed,**meter.read(0))
+
     # Parallel multi-connection JDBC restore when workload exceeds tiny single-connection fixtures.
     use_parallel = can_parallel and len(todo) > 1 and (len(todo) > 3 or needed >= 5000)
     if use_parallel:
@@ -260,8 +341,7 @@ def execute(db,d,a,j=None):
         wcount = min(workers, len(todo))
         pool = [db]
         try:
-            for _ in range(wcount - 1):
-                pool.append(db.clone())
+            grow_pool(pool,wcount)
             for wdb in pool:
                 wdb.tune_bulk(True)
             work_q = queue.Queue()
@@ -283,13 +363,13 @@ def execute(db,d,a,j=None):
                         emit(phase="table", ordinal=idx, expected=t.rows)
                         if s.get("phase") == "empty":
                             s["recovered"] = True
-                        load_table(wdb, d, t, k, j, s, a, progress)
+                        load_table(wdb,d,t,k,j,s,a,lambda n,key=k:progress(key,n))
                         with progress_lock:
                             completed += 1
                             now = time.monotonic()
                             should_emit = completed == len(d.tables) or completed % 25 == 0 or now - last >= 2
                             if should_emit:
-                                snap = meter.read(written, now)
+                                snap = meter.read(written, now, completed=completed, tables=len(d.tables))
                                 objs = completed
                                 last = now
                         if should_emit:
@@ -327,12 +407,12 @@ def execute(db,d,a,j=None):
                 emit(phase="table",ordinal=idx,expected=t.rows)
                 if s.get("phase")=="empty":
                     s["recovered"]=True
-                load_table(db,d,t,k,j,s,a,progress)
+                load_table(db,d,t,k,j,s,a,lambda n,key=k:progress(key,n))
                 completed+=1
                 if completed==len(d.tables) or completed%50==0 or time.monotonic()-last>=3:
                     with progress_lock:
                         now=time.monotonic()
-                        snap=meter.read(written,now)
+                        snap=meter.read(written,now,completed=completed,tables=len(d.tables))
                         last=now
                     emit(phase="committed",objects=completed,**snap)
         finally:
@@ -340,10 +420,20 @@ def execute(db,d,a,j=None):
                 db.tune_bulk(False)
             except Exception:
                 pass
+    require(completed==len(d.tables) and written==needed,"Incomplete portable restore")
+    for k,t in d.tables.items():
+        part=j.part(k)
+        require(part.get('phase')=="done" and part.get("rows")==t.rows,"Incomplete table checkpoint: "+k)
     j.flush()
     job.update(complete=True,finished=datetime.now().astimezone().isoformat())
     j.save(j.file,job)
     emit(phase="restored",tables=len(d.tables),written=written,elapsed=round(time.monotonic()-start,2))
+
+
+def short_restore(d):
+    """Only use the JVM startup profile for known, bounded input sizes."""
+    return (d.size<=8*1024**2 and len(d.tables)<=64 and
+            sum(t.rows for t in d.tables.values())<=20_000)
 
 
 def portable(a,secret=None):
@@ -354,13 +444,16 @@ def portable(a,secret=None):
     emit(engine=a.engine,sha256=d.digest,bytes=d.size,tables=len(d.tables),rows=sum(t.rows for t in d.tables.values()),
          kept=sum(x=="keep" for x in actions.values()),ignored_controls=d.ignored,skipped_drops=d.skipped_drops,
          indexes=sum(len(t.indexes) for t in d.tables.values()))
+    stage_progress.review(d,actions)
     if a.command=="plan":
         return d.digest
+    stage_progress.report("connect")
     if a.engine=="sqlite":
         db=SQLite(a)
     else:
         from ob import password
-        db=JDBC(a,secret if secret is not None else password("SQLRK_RESTORE_PASSWORD"))
+        db=JDBC(a,secret if secret is not None else password("SQLRK_RESTORE_PASSWORD"),
+                short_task=short_restore(d))
     try:
         if a.command=="preflight":
             execute(db,d,a)

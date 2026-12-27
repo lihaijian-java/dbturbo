@@ -1,0 +1,3222 @@
+{
+  "version": "1.4.0",
+  "baseline": "1.3.2",
+  "baseline_commit": "ad1a0e6135e8ea86f19ca3e48f4626f5059b7148",
+  "implementation": {
+    "hash_scope": "Sorted engine/*.py and source/*.py, normalized LF, concatenated UTF-8 relative POSIX path, NUL and binary SHA-256 of each file. Version labels excluded.",
+    "baseline_files": 28,
+    "baseline_sha256": "da826a7bafac9b130319319e037f837bdaa5634d3535331ae78e3d390a20a715",
+    "candidate_files": 33,
+    "candidate_sha256": "4667ce268beba9bb1ad0d69581fbbf00a02d245540c7dbbe719ff1b3d3b5a3e8",
+    "bridge_sha256": "5c1300627eb38f171787934c5ba5da78a25dffac8d72e0803393ef00202beb7b",
+    "final_sha256": "61a95fd6becf1f903713aa77df1e1d6c44b1631b07d11436bff1097e7ba595c0",
+    "scope": "candidate_sha256 covers the JDBC and SQLite round trips. progress_sha256 identifies the contiguous-index test before segmentation. final_sha256 covers the latest OceanBase MySQL timing and recovery checks, including the segmented index. All three use the same Java helper and JDBC data path. The packaged build adds high-DPI layout adjustments and adapter-specific fixes. See extended_checks for additional real servers and the exact measured revisions. Packaged refers to normalized engine and desktop Python only, excluding launcher, build_info and release tooling. The final UI run in checks.ob_final used the transfer engine with a subsequent updater-dialog-only edit excluded. Timings for different fixtures and build revisions are not interchangeable. Db2 was measured after adding support for implicit primary-key nullability. This release includes the opt-out daily signed-update downloader, which is not scheduled by the benchmark harness.",
+    "progress_sha256": "c86c9e2837430cb9ed46c3ceab5884a034c17b8b0eec18858fc416137b4fcf36",
+    "packaged_sha256": "06b423227276369b775520ddfe43be78f577fdf3c7d818bd8e1eff8fe9b45d9c"
+  },
+  "server_versions": {
+    "oceanbase-mysql": "5.7.25-OceanBase_CE-v4.4.2.1",
+    "h2": "2.4.240 (2025-09-22)",
+    "sqlite": "3.55.0",
+    "derby": "Apache Derby 10.17, build 1913217",
+    "tdsql": "8.0.30-txsql-local",
+    "dm": "8.1.4.6",
+    "postgresql": "16.16",
+    "mysql": "8.4.13",
+    "mariadb": "11.4.14-MariaDB-ubu2404",
+    "polardb-pg": "PolarDB 17.12.1.0 / PostgreSQL 17.12",
+    "opengauss": "openGauss-lite 7.0.0-RC3, build 01b7e318",
+    "xugu": "XuguDB 12.0.0",
+    "sqlserver": "SQL Server 2022 Developer 16.00.4335",
+    "oracle": "Oracle Database 23ai Free Release 23.0.0.0.0 - Develop, Learn, and Run for Free",
+    "informix": "IBM Informix Dynamic Server 15.0.1.0.3DE",
+    "gaussdb": "GaussDB developer 10.0.0, kernel 507.0.T1 build c522022b",
+    "db2": "IBM Db2 Community 12.1.6.0 (SQL120160)"
+  },
+  "environment": {
+    "desktop": "Windows x64",
+    "local_only": true,
+    "synthetic": true,
+    "oceanbase": {
+      "version": "CE 4.4.2.1",
+      "node_count": 1,
+      "cpu": 4,
+      "observer_gib": 6,
+      "large_sample_container_gib": 13,
+      "memstore_limit_bytes": 858993440
+    }
+  },
+  "units": {
+    "timing": "seconds",
+    "memory": "MiB",
+    "file_sizes": "bytes",
+    "averaging": "arithmetic per measured stage"
+  },
+  "method": {
+    "total": [
+      "preflight",
+      "restore",
+      "verify"
+    ],
+    "reimport": "preflight + restore + verify of generated SQL",
+    "baseline_label": "old",
+    "candidate_label": "new",
+    "roundtrip_order": "old/new/new/old for comparable engines. Others have two completed 1.4.0 measurements. No speedup reported for an incomplete baseline.",
+    "new_targets": true,
+    "unique_names": true,
+    "isolated": true,
+    "navicat_timed": false,
+    "synthetic_workload": {
+      "rows": 200525,
+      "largest": 200000,
+      "tables": 12,
+      "empty_tables": 8,
+      "rows_per_insert": 1,
+      "primary_key": true,
+      "secondary_index": true
+    }
+  },
+  "samples": [
+    {
+      "file": "OB-many-tables.zip",
+      "zip_sha256": "7b6ab74485da4834020d125459339a83d8a6992e9238bb69532ce17b4b03ac39",
+      "sql_sha256": "6d0003fb5d1a4ce0de286b7bcc3df0a1dba0e5601306484299f5814166fa1f7d",
+      "sql_bytes": 207209456,
+      "rows": 600000,
+      "tables": 3200,
+      "largest": 596915,
+      "largest_sum_id": 178154057070,
+      "largest_count_label": 561803
+    },
+    {
+      "file": "OB-mixed-large.zip",
+      "zip_sha256": "b02cddf60226594b7a2f2eddf096959df5893d63de4af69e95b8d9b19184cb4c",
+      "sql_sha256": "695f9f9846c4386b7ffb9b0612c0a2e170f0f6183c948ebe2c7a9c237b1f1369",
+      "sql_bytes": 356151048,
+      "rows": 6576935,
+      "tables": 3103,
+      "largest": 6573930,
+      "largest_sum_id": 21608281109415,
+      "largest_count_label": 6187229
+    }
+  ],
+  "large": [
+    {
+      "title": "OceanBase CE · MySQL",
+      "engine": "oceanbase-mysql",
+      "tables": 3103,
+      "rows": 6576935,
+      "old": [
+        {
+          "preflight": 9.6333,
+          "restore": 164.3733,
+          "verify": 27.1728,
+          "total": 201.1794,
+          "connection_limit": 8,
+          "packets": 793,
+          "max_packet_seconds": 8.9208,
+          "index_seconds": 23.6366
+        },
+        {
+          "preflight": 9.3392,
+          "restore": 239.1178,
+          "verify": 27.242,
+          "total": 275.699,
+          "connection_limit": 8,
+          "packets": 793,
+          "max_packet_seconds": 14.8471,
+          "index_seconds": 15.1938
+        }
+      ],
+      "new": [
+        {
+          "preflight": 5.5913,
+          "restore": 120.4968,
+          "verify": 8.8848,
+          "total": 134.9729,
+          "connection_limit": 8,
+          "packets": 2005,
+          "max_packet_seconds": 1.9429,
+          "index_seconds": 12.6657
+        },
+        {
+          "preflight": 5.4499,
+          "restore": 115.6031,
+          "verify": 9.8368,
+          "total": 130.8898,
+          "connection_limit": 8,
+          "packets": 2005,
+          "max_packet_seconds": 2.2081,
+          "index_seconds": 12.9726
+        }
+      ]
+    },
+    {
+      "title": "OceanBase CE · MySQL",
+      "engine": "oceanbase-mysql",
+      "tables": 3200,
+      "rows": 600000,
+      "old": [
+        {
+          "preflight": 3.2831,
+          "restore": 93.4439,
+          "verify": 28.654,
+          "total": 125.381,
+          "connection_limit": 8,
+          "packets": 743,
+          "max_packet_seconds": 0.949,
+          "index_seconds": 3.5211
+        },
+        {
+          "preflight": 2.3537,
+          "restore": 94.6442,
+          "verify": 27.3952,
+          "total": 124.3931,
+          "connection_limit": 8,
+          "packets": 743,
+          "max_packet_seconds": 2.4724,
+          "index_seconds": 3.3023
+        }
+      ],
+      "new": [
+        {
+          "preflight": 1.834,
+          "restore": 60.0889,
+          "verify": 10.3785,
+          "total": 72.3014,
+          "connection_limit": 8,
+          "packets": 1472,
+          "max_packet_seconds": 0.3907,
+          "index_seconds": 3.0496
+        },
+        {
+          "preflight": 1.8865,
+          "restore": 70.2708,
+          "verify": 10.5156,
+          "total": 82.6729,
+          "connection_limit": 8,
+          "packets": 1472,
+          "max_packet_seconds": 0.3798,
+          "index_seconds": 3.4166
+        }
+      ]
+    }
+  ],
+  "roundtrip": [
+    {
+      "title": "OceanBase CE · MySQL",
+      "engine": "oceanbase-mysql",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 2.2305,
+          "restore": 4.294,
+          "verify": 0.7598,
+          "total": 7.2843,
+          "export": 3.0533,
+          "reimport": 7.7036
+        },
+        {
+          "preflight": 2.1149,
+          "restore": 4.0563,
+          "verify": 0.6169,
+          "total": 6.7881,
+          "export": 2.5699,
+          "reimport": 32.0644
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.9674,
+          "restore": 2.5481,
+          "verify": 0.63,
+          "total": 4.1455,
+          "export": 1.9859,
+          "reimport": 3.1646
+        },
+        {
+          "preflight": 0.8069,
+          "restore": 2.5261,
+          "verify": 0.6407,
+          "total": 3.9737,
+          "export": 2.2959,
+          "reimport": 3.1248
+        }
+      ]
+    },
+    {
+      "title": "MySQL 8.4",
+      "engine": "mysql",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 0.9043,
+          "restore": 7.5142,
+          "verify": 3.5887,
+          "total": 12.0072,
+          "export": 3.9624,
+          "reimport": 11.6865
+        },
+        {
+          "preflight": 0.9333,
+          "restore": 6.7333,
+          "verify": 4.1462,
+          "total": 11.8128,
+          "export": 3.8523,
+          "reimport": 11.0045
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.5985,
+          "restore": 3.7958,
+          "verify": 0.6422,
+          "total": 5.0365,
+          "export": 1.843,
+          "reimport": 4.6192
+        },
+        {
+          "preflight": 0.6116,
+          "restore": 3.7873,
+          "verify": 0.6921,
+          "total": 5.091,
+          "export": 2.2661,
+          "reimport": 4.7356
+        }
+      ]
+    },
+    {
+      "title": "MariaDB 11.4",
+      "engine": "mariadb",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 0.8689,
+          "restore": 6.1912,
+          "verify": 3.6184,
+          "total": 10.6785,
+          "export": 3.8059,
+          "reimport": 10.1325
+        },
+        {
+          "preflight": 0.8443,
+          "restore": 5.1383,
+          "verify": 3.5463,
+          "total": 9.5289,
+          "export": 3.7948,
+          "reimport": 9.6785
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.5829,
+          "restore": 3.0732,
+          "verify": 0.5258,
+          "total": 4.1819,
+          "export": 1.7031,
+          "reimport": 3.5604
+        },
+        {
+          "preflight": 0.6417,
+          "restore": 3.4335,
+          "verify": 0.495,
+          "total": 4.5702,
+          "export": 1.6429,
+          "reimport": 3.4754
+        }
+      ]
+    },
+    {
+      "title": "TDSQL · TXSQL 8.0.30 本地版",
+      "engine": "tdsql",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 0.9451,
+          "restore": 9.6951,
+          "verify": 4.1663,
+          "total": 14.8065,
+          "export": 3.6769,
+          "reimport": 11.2157
+        },
+        {
+          "preflight": 0.9661,
+          "restore": 7.0022,
+          "verify": 3.8809,
+          "total": 11.8492,
+          "export": 4.3832,
+          "reimport": 10.4539
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.5905,
+          "restore": 5.7267,
+          "verify": 0.665,
+          "total": 6.9822,
+          "export": 2.2033,
+          "reimport": 4.9671
+        },
+        {
+          "preflight": 0.5927,
+          "restore": 4.3544,
+          "verify": 0.6381,
+          "total": 5.5852,
+          "export": 1.9946,
+          "reimport": 4.4395
+        }
+      ]
+    },
+    {
+      "title": "PostgreSQL 16",
+      "engine": "postgresql",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 0.8562,
+          "restore": 5.3999,
+          "verify": 3.8269,
+          "total": 10.083,
+          "export": 3.8004,
+          "reimport": 9.9186
+        },
+        {
+          "preflight": 0.9615,
+          "restore": 5.8912,
+          "verify": 3.7743,
+          "total": 10.627,
+          "export": 3.7866,
+          "reimport": 9.4454
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.5722,
+          "restore": 3.4253,
+          "verify": 0.6203,
+          "total": 4.6178,
+          "export": 2.0693,
+          "reimport": 3.7327
+        },
+        {
+          "preflight": 0.644,
+          "restore": 3.346,
+          "verify": 0.5822,
+          "total": 4.5722,
+          "export": 2.1933,
+          "reimport": 4.2688
+        }
+      ]
+    },
+    {
+      "title": "PolarDB PG 17.12 本地版",
+      "engine": "polardb-pg",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 0.9584,
+          "restore": 6.3184,
+          "verify": 3.9855,
+          "total": 11.2623,
+          "export": 3.7912,
+          "reimport": 9.1709
+        },
+        {
+          "preflight": 0.8983,
+          "restore": 5.2939,
+          "verify": 3.8137,
+          "total": 10.0059,
+          "export": 3.8508,
+          "reimport": 9.7448
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.5881,
+          "restore": 3.1774,
+          "verify": 0.617,
+          "total": 4.3825,
+          "export": 2.3043,
+          "reimport": 4.1163
+        },
+        {
+          "preflight": 0.5989,
+          "restore": 3.1936,
+          "verify": 0.5778,
+          "total": 4.3703,
+          "export": 1.8673,
+          "reimport": 3.907
+        }
+      ]
+    },
+    {
+      "title": "openGauss-lite 7.0.0-RC3",
+      "engine": "opengauss",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 0.9211,
+          "restore": 9.3216,
+          "verify": 4.8345,
+          "total": 15.0772,
+          "export": 4.4036,
+          "reimport": 13.0028
+        },
+        {
+          "preflight": 1.1139,
+          "restore": 9.4252,
+          "verify": 3.9521,
+          "total": 14.4912,
+          "export": 3.9276,
+          "reimport": 12.7915
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.6017,
+          "restore": 6.1843,
+          "verify": 0.715,
+          "total": 7.501,
+          "export": 2.1648,
+          "reimport": 7.6397
+        },
+        {
+          "preflight": 0.6167,
+          "restore": 6.1562,
+          "verify": 0.6888,
+          "total": 7.4617,
+          "export": 2.3052,
+          "reimport": 6.888
+        }
+      ]
+    },
+    {
+      "title": "SQL Server 2022 Developer",
+      "engine": "sqlserver",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 1.0555,
+          "restore": 6.8197,
+          "verify": 3.7032,
+          "total": 11.5784,
+          "export": 3.703,
+          "reimport": 10.8226
+        },
+        {
+          "preflight": 1.0268,
+          "restore": 6.8772,
+          "verify": 3.7804,
+          "total": 11.6844,
+          "export": 3.9863,
+          "reimport": 9.6061
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.5815,
+          "restore": 3.9603,
+          "verify": 0.5737,
+          "total": 5.1155,
+          "export": 1.8175,
+          "reimport": 4.4435
+        },
+        {
+          "preflight": 0.5844,
+          "restore": 3.9193,
+          "verify": 0.6107,
+          "total": 5.1144,
+          "export": 1.8552,
+          "reimport": 4.7612
+        }
+      ]
+    },
+    {
+      "title": "Oracle Database 23ai Free",
+      "engine": "oracle",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 0.9937,
+          "restore": 5.5046,
+          "verify": 3.6636,
+          "total": 10.1619,
+          "export": 4.6876,
+          "reimport": 9.0333
+        },
+        {
+          "preflight": 1.2321,
+          "restore": 5.9176,
+          "verify": 3.9307,
+          "total": 11.0804,
+          "export": 4.5664,
+          "reimport": 9.6275
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.9881,
+          "restore": 3.4911,
+          "verify": 0.8475,
+          "total": 5.3267,
+          "export": 2.1395,
+          "reimport": 3.8658
+        },
+        {
+          "preflight": 0.6784,
+          "restore": 3.4476,
+          "verify": 0.7146,
+          "total": 4.8406,
+          "export": 2.0411,
+          "reimport": 3.8291
+        }
+      ]
+    },
+    {
+      "title": "达梦 DM8",
+      "engine": "dm",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 0.9852,
+          "restore": 5.6339,
+          "verify": 4.2282,
+          "total": 10.8473,
+          "export": 3.7575,
+          "reimport": 10.2188
+        },
+        {
+          "preflight": 1.0163,
+          "restore": 6.0215,
+          "verify": 3.6907,
+          "total": 10.7285,
+          "export": 3.8642,
+          "reimport": 9.5477
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.643,
+          "restore": 3.2109,
+          "verify": 0.6443,
+          "total": 4.4982,
+          "export": 1.9538,
+          "reimport": 3.9786
+        },
+        {
+          "preflight": 0.6367,
+          "restore": 3.1313,
+          "verify": 0.6224,
+          "total": 4.3904,
+          "export": 1.9885,
+          "reimport": 4.4324
+        }
+      ]
+    },
+    {
+      "title": "虚谷 12",
+      "engine": "xugu",
+      "tables": 12,
+      "rows": 200525,
+      "old": [],
+      "new": [
+        {
+          "preflight": 0.5919,
+          "restore": 13.3666,
+          "verify": 0.5079,
+          "total": 14.4664,
+          "export": 1.7496,
+          "reimport": 13.0803
+        },
+        {
+          "preflight": 0.6466,
+          "restore": 13.5581,
+          "verify": 0.5114,
+          "total": 14.7161,
+          "export": 1.8994,
+          "reimport": 13.0011
+        }
+      ]
+    },
+    {
+      "title": "H2 2.4 TCP",
+      "engine": "h2",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 1.1218,
+          "restore": 7.2,
+          "verify": 5.1773,
+          "total": 13.4991,
+          "export": 4.6214,
+          "reimport": 10.3417
+        },
+        {
+          "preflight": 1.0419,
+          "restore": 6.7726,
+          "verify": 4.3443,
+          "total": 12.1588,
+          "export": 4.5802,
+          "reimport": 11.1388
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.8903,
+          "restore": 4.8616,
+          "verify": 1.2766,
+          "total": 7.0285,
+          "export": 2.6968,
+          "reimport": 5.56
+        },
+        {
+          "preflight": 0.7212,
+          "restore": 4.3045,
+          "verify": 1.3653,
+          "total": 6.391,
+          "export": 2.5979,
+          "reimport": 5.4831
+        }
+      ]
+    },
+    {
+      "title": "Derby 10.17 网络服务 · 单连接",
+      "engine": "derby",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 1.0276,
+          "restore": 9.6375,
+          "verify": 4.4677,
+          "total": 15.1328,
+          "export": 3.947,
+          "reimport": 13.2003
+        },
+        {
+          "preflight": 0.9839,
+          "restore": 9.3643,
+          "verify": 3.6166,
+          "total": 13.9648,
+          "export": 4.1632,
+          "reimport": 12.3323
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.6027,
+          "restore": 6.85,
+          "verify": 0.7956,
+          "total": 8.2483,
+          "export": 2.1616,
+          "reimport": 6.8266
+        },
+        {
+          "preflight": 0.6749,
+          "restore": 6.4283,
+          "verify": 0.8092,
+          "total": 7.9124,
+          "export": 2.0877,
+          "reimport": 7.0153
+        }
+      ]
+    },
+    {
+      "title": "SQLite 3.55",
+      "engine": "sqlite",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 0.8479,
+          "restore": 3.1644,
+          "verify": 1.1317,
+          "total": 5.144,
+          "export": 1.1542,
+          "reimport": 4.4544
+        },
+        {
+          "preflight": 0.8218,
+          "restore": 2.9911,
+          "verify": 1.1397,
+          "total": 4.9526,
+          "export": 1.3599,
+          "reimport": 5.1595
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.6153,
+          "restore": 2.2072,
+          "verify": 0.9226,
+          "total": 3.7451,
+          "export": 0.8917,
+          "reimport": 3.6985
+        },
+        {
+          "preflight": 0.5329,
+          "restore": 2.0593,
+          "verify": 1.0434,
+          "total": 3.6356,
+          "export": 1.1666,
+          "reimport": 4.1742
+        }
+      ]
+    },
+    {
+      "title": "Informix 15.0.1.0.3DE",
+      "engine": "informix",
+      "tables": 12,
+      "rows": 200525,
+      "old": [],
+      "new": [
+        {
+          "preflight": 0.7452,
+          "restore": 4.5689,
+          "verify": 2.141,
+          "total": 7.4551,
+          "export": 2.0794,
+          "reimport": 5.0021
+        },
+        {
+          "preflight": 0.6279,
+          "restore": 4.2083,
+          "verify": 0.8062,
+          "total": 5.6424,
+          "export": 2.4634,
+          "reimport": 5.5895
+        }
+      ]
+    },
+    {
+      "title": "GaussDB 10.0.0",
+      "engine": "gaussdb",
+      "tables": 12,
+      "rows": 200525,
+      "old": [],
+      "new": [
+        {
+          "preflight": 0.5944,
+          "restore": 4.6656,
+          "verify": 0.699,
+          "total": 5.959,
+          "export": 1.9627,
+          "reimport": 5.0289
+        },
+        {
+          "preflight": 0.6722,
+          "restore": 4.8907,
+          "verify": 0.7761,
+          "total": 6.339,
+          "export": 2.2649,
+          "reimport": 5.7579
+        }
+      ]
+    },
+    {
+      "title": "Db2 12.1.6",
+      "engine": "db2",
+      "tables": 12,
+      "rows": 200525,
+      "old": [
+        {
+          "preflight": 1.2883,
+          "restore": 6.8181,
+          "verify": 3.9768,
+          "total": 12.0832,
+          "export": 5.88,
+          "reimport": 13.2188
+        },
+        {
+          "preflight": 1.1385,
+          "restore": 7.7945,
+          "verify": 4.6882,
+          "total": 13.6212,
+          "export": 5.3975,
+          "reimport": 13.1654
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.9574,
+          "restore": 4.4466,
+          "verify": 1.5384,
+          "total": 6.9424,
+          "export": 3.3157,
+          "reimport": 6.9061
+        },
+        {
+          "preflight": 0.9775,
+          "restore": 4.5516,
+          "verify": 1.305,
+          "total": 6.8341,
+          "export": 3.8742,
+          "reimport": 6.9612
+        }
+      ]
+    }
+  ],
+  "offline_only": [
+    "OceanBase Oracle",
+    "TeleDB-X",
+    "瀚高",
+    "人大金仓 V8",
+    "SAP HANA",
+    "Teradata",
+    "PolarDB PG 兼容 Oracle",
+    "GBase 8a",
+    "GBase 8s",
+    "神通",
+    "海量 Vastbase"
+  ],
+  "calibration": [
+    {
+      "rows": 6576935,
+      "tables": 3103,
+      "schedule": "overlap",
+      "reserved_for_large": 1,
+      "connections": 8,
+      "preflight": 7.0699,
+      "restore": 144.7919,
+      "verify": 9.0669,
+      "total": 160.9287
+    },
+    {
+      "rows": 6576935,
+      "tables": 3103,
+      "schedule": "overlap",
+      "reserved_for_large": 2,
+      "connections": 8,
+      "preflight": 6.4018,
+      "restore": 128.0628,
+      "verify": 9.4033,
+      "total": 143.8679
+    },
+    {
+      "rows": 6576935,
+      "tables": 3103,
+      "schedule": "overlap",
+      "reserved_for_large": 4,
+      "connections": 8,
+      "preflight": 7.5451,
+      "restore": 171.3257,
+      "verify": 10.7258,
+      "total": 189.5966
+    },
+    {
+      "rows": 600000,
+      "tables": 3200,
+      "schedule": "overlap",
+      "reserved_for_large": 2,
+      "connections": 8,
+      "preflight": 1.8753,
+      "restore": 58.4128,
+      "verify": 9.9506,
+      "total": 70.2387
+    },
+    {
+      "rows": 600000,
+      "tables": 3200,
+      "schedule": "overlap",
+      "reserved_for_large": 4,
+      "connections": 8,
+      "preflight": 1.8905,
+      "restore": 58.9508,
+      "verify": 12.1817,
+      "total": 73.0231
+    },
+    {
+      "rows": 6576935,
+      "tables": 3103,
+      "schedule": "small first",
+      "reserved_for_large": null,
+      "connections": 8,
+      "preflight": 6.7636,
+      "restore": 326.4249,
+      "verify": 10.9597,
+      "total": 344.1483
+    },
+    {
+      "rows": 6576935,
+      "tables": 3103,
+      "schedule": "main first",
+      "reserved_for_large": null,
+      "connections": 8,
+      "preflight": 6.3808,
+      "restore": 117.4408,
+      "verify": 10.9923,
+      "total": 134.8139
+    },
+    {
+      "rows": 6576935,
+      "tables": 3103,
+      "schedule": "main first",
+      "reserved_for_large": null,
+      "connections": 8,
+      "preflight": 6.5684,
+      "restore": 115.7051,
+      "verify": 9.7367,
+      "total": 132.0102
+    },
+    {
+      "rows": 600000,
+      "tables": 3200,
+      "schedule": "main first",
+      "reserved_for_large": null,
+      "connections": 8,
+      "preflight": 1.9778,
+      "restore": 81.8476,
+      "verify": 10.9234,
+      "total": 94.7487
+    }
+  ],
+  "extra_oceanbase": [
+    {
+      "title": "OceanBase CE · MySQL",
+      "engine": "oceanbase-mysql",
+      "tables": 12,
+      "rows": 450525,
+      "old": [],
+      "new": [
+        {
+          "preflight": 0.4899,
+          "restore": 4.9908,
+          "verify": 0.6296,
+          "total": 6.1102,
+          "connection_limit": 4,
+          "packets": 80,
+          "max_packet_seconds": 0.6991,
+          "index_seconds": 1.1689
+        }
+      ]
+    },
+    {
+      "title": "OceanBase CE · MySQL",
+      "engine": "oceanbase-mysql",
+      "tables": 12,
+      "rows": 450525,
+      "old": [],
+      "new": [
+        {
+          "preflight": 0.419,
+          "restore": 4.2189,
+          "verify": 0.5817,
+          "total": 5.2196,
+          "connection_limit": 8,
+          "packets": 80,
+          "max_packet_seconds": 0.6483,
+          "index_seconds": 1.1634
+        },
+        {
+          "preflight": 0.5684,
+          "restore": 4.0005,
+          "verify": 0.6718,
+          "total": 5.2408,
+          "connection_limit": 8,
+          "packets": 80,
+          "max_packet_seconds": 0.2086,
+          "index_seconds": 1.279
+        }
+      ]
+    },
+    {
+      "title": "OceanBase CE · MySQL",
+      "engine": "oceanbase-mysql",
+      "tables": 28,
+      "rows": 125525,
+      "old": [
+        {
+          "preflight": 0.2877,
+          "restore": 3.0965,
+          "verify": 0.8398,
+          "total": 4.224,
+          "connection_limit": 8,
+          "packets": 6,
+          "max_packet_seconds": 0.5128,
+          "index_seconds": 0.7386
+        },
+        {
+          "preflight": 0.3112,
+          "restore": 2.3492,
+          "verify": 1.3681,
+          "total": 4.0285,
+          "connection_limit": 8,
+          "packets": 6,
+          "max_packet_seconds": 0.4986,
+          "index_seconds": 0.4523
+        }
+      ],
+      "new": [
+        {
+          "preflight": 0.2777,
+          "restore": 2.3838,
+          "verify": 0.6723,
+          "total": 3.3338,
+          "connection_limit": 8,
+          "packets": 23,
+          "max_packet_seconds": 0.0777,
+          "index_seconds": 0.5447
+        },
+        {
+          "preflight": 0.2712,
+          "restore": 2.4651,
+          "verify": 0.6764,
+          "total": 3.4128,
+          "connection_limit": 8,
+          "packets": 23,
+          "max_packet_seconds": 0.1006,
+          "index_seconds": 0.5789
+        }
+      ]
+    }
+  ],
+  "checks": {
+    "windows_zip": [
+      {
+        "title": "OceanBase CE · MySQL",
+        "engine": "oceanbase-mysql",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "43d08dc55a404438851cf529e285af81c5d17f1deec5dbb418951b133fbfc9d3",
+        "connect_seconds": 1.203,
+        "wall_seconds": 4.688,
+        "updates": 2,
+        "restore_seconds": 2.281,
+        "verify_seconds": 0.641,
+        "other_seconds": 1.766,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "MySQL 8.4",
+        "engine": "mysql",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "95a831f947a662330359c5774e55f9d779c371c79582de6a7388acd2809ed32b",
+        "connect_seconds": 1.625,
+        "wall_seconds": 4.093,
+        "updates": 3,
+        "restore_seconds": 1.484,
+        "verify_seconds": 0.375,
+        "other_seconds": 2.234,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "MariaDB 11.4",
+        "engine": "mariadb",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "3a056ac177e477e14716aa501a8579404d48609d4e31efa3c9af7db0084c77d5",
+        "connect_seconds": 1.328,
+        "wall_seconds": 3.125,
+        "updates": 3,
+        "restore_seconds": 1.094,
+        "verify_seconds": 0.25,
+        "other_seconds": 1.781,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "TDSQL · TXSQL 8.0.30 本地版",
+        "engine": "tdsql",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "63fc839cb99f299949cf5bb1dabbdf93605f7dcfa2ed0dd3fab2dacf8f630300",
+        "connect_seconds": 1.719,
+        "wall_seconds": 3.813,
+        "updates": 3,
+        "restore_seconds": 1.391,
+        "verify_seconds": 0.359,
+        "other_seconds": 2.063,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "PostgreSQL 16",
+        "engine": "postgresql",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "9ec67e935c1723b2ef91769705df25ede23171a574b64daaaeedb01cda7240d5",
+        "connect_seconds": 1.453,
+        "wall_seconds": 3.391,
+        "updates": 3,
+        "restore_seconds": 1.203,
+        "verify_seconds": 0.266,
+        "other_seconds": 1.922,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "PolarDB PG 17.12 本地版",
+        "engine": "polardb-pg",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "7f4cdaad9541e4de07d44be0f3131ab3e0af1a7c573f804922a8b642cae4fda6",
+        "connect_seconds": 1.641,
+        "wall_seconds": 4.031,
+        "updates": 3,
+        "restore_seconds": 1.344,
+        "verify_seconds": 0.359,
+        "other_seconds": 2.328,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "openGauss-lite 7.0.0-RC3",
+        "engine": "opengauss",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "c084031522eee26c7fb7322e6cbf31d971d601fb2808de101e474ee6abc1368e",
+        "connect_seconds": 1.422,
+        "wall_seconds": 4.375,
+        "updates": 3,
+        "restore_seconds": 2.172,
+        "verify_seconds": 0.391,
+        "other_seconds": 1.812,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "SQL Server 2022 Developer",
+        "engine": "sqlserver",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "23a0b675363b031d78f8bbdd5d286b8cef334e7999657d3f11ca7011ecb2e998",
+        "connect_seconds": 1.766,
+        "wall_seconds": 4.484,
+        "updates": 3,
+        "restore_seconds": 1.969,
+        "verify_seconds": 0.344,
+        "other_seconds": 2.171,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "Oracle Database 23ai Free",
+        "engine": "oracle",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "eac0371ace424390f80b208bdeb363ab0107396c6ca6a607f51276c4616cb75c",
+        "connect_seconds": 2.125,
+        "wall_seconds": 4.984,
+        "updates": 4,
+        "restore_seconds": 1.875,
+        "verify_seconds": 0.422,
+        "other_seconds": 2.687,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "达梦 DM8",
+        "engine": "dm",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "638b3ae4eb41514e429075f1dd7743674c53fc8e9d0ce4be97706d4992b3c9fd",
+        "connect_seconds": 1.75,
+        "wall_seconds": 4.687,
+        "updates": 3,
+        "restore_seconds": 1.25,
+        "verify_seconds": 0.297,
+        "other_seconds": 3.14,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "虚谷 12",
+        "engine": "xugu",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "efd75bb4db644e44f080834bb9658893c1adbce56c32a24b4574984ca90ec810",
+        "connect_seconds": 1.313,
+        "wall_seconds": 6.281,
+        "updates": 4,
+        "restore_seconds": 4.313,
+        "verify_seconds": 0.234,
+        "other_seconds": 1.734,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "H2 2.4 TCP",
+        "engine": "h2",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "bd25600e1862fc59d90957b961f2aae5e4382a1b2c5dd690da07013bc575a549",
+        "connect_seconds": 1.485,
+        "wall_seconds": 4.343,
+        "updates": 3,
+        "restore_seconds": 1.813,
+        "verify_seconds": 0.688,
+        "other_seconds": 1.842,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "Derby 10.17 网络服务",
+        "engine": "derby",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "05d778a9a0c4948f344d5894a671dc59de83794baee5846b166009be926bbb42",
+        "connect_seconds": 1.391,
+        "wall_seconds": 4.953,
+        "updates": 4,
+        "restore_seconds": 2.64,
+        "verify_seconds": 0.563,
+        "other_seconds": 1.75,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "SQLite 3.55",
+        "engine": "sqlite",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "24cbe8f79d2e6ae6e34326f74447d0c85186a204bb7d311a0d92a3af27daba6f",
+        "connect_seconds": 0.891,
+        "wall_seconds": 2.375,
+        "updates": 3,
+        "restore_seconds": 0.906,
+        "verify_seconds": 0.297,
+        "other_seconds": 1.172,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "Informix 15.0.1.0.3DE",
+        "engine": "informix",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "52c0036969850f5afb91bdac784363bf097c30d4654cf19c98467debbc537bc5",
+        "connect_seconds": 1.266,
+        "wall_seconds": 3.468,
+        "updates": 3,
+        "restore_seconds": 1.375,
+        "verify_seconds": 0.437,
+        "other_seconds": 1.656,
+        "value_checks": 3,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "GaussDB 10.0.0",
+        "engine": "gaussdb",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "e06d5d8db66d0b1285328945d340997aff45bc6f0d9ee50251b806eaff64c39a",
+        "connect_seconds": 1.406,
+        "wall_seconds": 4.469,
+        "updates": 3,
+        "restore_seconds": 2.281,
+        "verify_seconds": 0.329,
+        "other_seconds": 1.859,
+        "value_checks": 3,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      },
+      {
+        "title": "Db2 12.1.6",
+        "engine": "db2",
+        "version": "1.4.0",
+        "rows": 60525,
+        "tables": 12,
+        "zip_sha256": "6875fcafd0357f1facd133a9284dc79d1bbdd69477f5e9260994eb76f366a1a9",
+        "connect_seconds": 1.766,
+        "wall_seconds": 5.531,
+        "updates": 4,
+        "restore_seconds": 1.782,
+        "verify_seconds": 1.094,
+        "other_seconds": 2.655,
+        "value_checks": 3,
+        "index_checks": 1,
+        "aggregates_verified": true,
+        "monotonic": true,
+        "verified": true
+      }
+    ],
+    "windows_upgrade": {
+      "from": "1.3.2",
+      "to": "1.4.0",
+      "engine": "oceanbase-mysql",
+      "rows": 1100525,
+      "tables": 12,
+      "pause_requested": 253756,
+      "checked_before_resume": 336730,
+      "main_rows_before_resume": 336205,
+      "resumed_rows": 763795,
+      "ui_updates": 8,
+      "aggregates_verified": true,
+      "index_verified": true,
+      "credential_empty": true
+    },
+    "ob_reverse": {
+      "timing": {
+        "title": "OceanBase CE · MySQL",
+        "engine": "oceanbase-mysql",
+        "tables": 12,
+        "rows": 200525,
+        "old": [
+          {
+            "preflight": 2.9285,
+            "restore": 3.5909,
+            "verify": 0.5932,
+            "total": 7.1126,
+            "export": 2.5099,
+            "reimport": 6.7546
+          },
+          {
+            "preflight": 2.1066,
+            "restore": 3.6827,
+            "verify": 0.7203,
+            "total": 6.5096,
+            "export": 2.6246,
+            "reimport": 3.2831
+          }
+        ],
+        "new": [
+          {
+            "preflight": 0.9883,
+            "restore": 2.6253,
+            "verify": 0.6796,
+            "total": 4.2932,
+            "export": 1.972,
+            "reimport": 4.1262
+          },
+          {
+            "preflight": 0.9788,
+            "restore": 2.3821,
+            "verify": 0.5373,
+            "total": 3.8982,
+            "export": 1.9833,
+            "reimport": 4.053
+          }
+        ]
+      },
+      "measurements": [
+        {
+          "build": "new",
+          "step": "before",
+          "used_bytes": 291504128,
+          "limit_bytes": 858993440,
+          "freeze_count": 0
+        },
+        {
+          "build": "new",
+          "step": "after",
+          "used_bytes": 404750336,
+          "limit_bytes": 858993440,
+          "freeze_count": 0
+        },
+        {
+          "build": "new",
+          "step": "second_before",
+          "used_bytes": 427819008,
+          "limit_bytes": 858993440,
+          "freeze_count": 0
+        },
+        {
+          "build": "new",
+          "step": "second_after",
+          "used_bytes": 455081984,
+          "limit_bytes": 858993440,
+          "freeze_count": 1
+        },
+        {
+          "build": "old",
+          "step": "before",
+          "used_bytes": 457179136,
+          "limit_bytes": 858993440,
+          "freeze_count": 1
+        },
+        {
+          "build": "old",
+          "step": "after",
+          "used_bytes": 421527552,
+          "limit_bytes": 858993440,
+          "freeze_count": 1
+        },
+        {
+          "build": "old",
+          "step": "second_before",
+          "used_bytes": 343932928,
+          "limit_bytes": 858993440,
+          "freeze_count": 1
+        },
+        {
+          "build": "old",
+          "step": "second_after",
+          "used_bytes": 434110464,
+          "limit_bytes": 858993440,
+          "freeze_count": 2
+        },
+        {
+          "build": "old",
+          "step": "before",
+          "used_bytes": 434110464,
+          "limit_bytes": 858993440,
+          "freeze_count": 2
+        },
+        {
+          "build": "old",
+          "step": "after",
+          "used_bytes": 511705088,
+          "limit_bytes": 858993440,
+          "freeze_count": 2
+        },
+        {
+          "build": "old",
+          "step": "second_before",
+          "used_bytes": 511705088,
+          "limit_bytes": 858993440,
+          "freeze_count": 3
+        },
+        {
+          "build": "old",
+          "step": "second_after",
+          "used_bytes": 432013312,
+          "limit_bytes": 858993440,
+          "freeze_count": 3
+        },
+        {
+          "build": "new",
+          "step": "before",
+          "used_bytes": 432013312,
+          "limit_bytes": 858993440,
+          "freeze_count": 3
+        },
+        {
+          "build": "new",
+          "step": "after",
+          "used_bytes": 515899392,
+          "limit_bytes": 858993440,
+          "freeze_count": 3
+        },
+        {
+          "build": "new",
+          "step": "second_before",
+          "used_bytes": 515899392,
+          "limit_bytes": 858993440,
+          "freeze_count": 3
+        },
+        {
+          "build": "new",
+          "step": "second_after",
+          "used_bytes": 524288000,
+          "limit_bytes": 858993440,
+          "freeze_count": 4
+        }
+      ]
+    },
+    "main_acks": [
+      {
+        "run": 1,
+        "packets": 1382,
+        "rows": 6573930,
+        "last_batch_seconds": 70.163,
+        "all": {
+          "samples": 16,
+          "mean_abs_seconds": 2.32,
+          "median_abs_seconds": 2.01,
+          "max_abs_seconds": 4.2
+        },
+        "past_half": {
+          "samples": 10,
+          "mean_abs_seconds": 2.42,
+          "median_abs_seconds": 2.01,
+          "max_abs_seconds": 4.2
+        },
+        "sampled": [
+          [
+            14.25,
+            60,
+            4.09
+          ],
+          [
+            18.04,
+            56,
+            3.88
+          ],
+          [
+            21.88,
+            52,
+            3.72
+          ],
+          [
+            25.53,
+            45,
+            0.37
+          ],
+          [
+            28.95,
+            42,
+            0.79
+          ],
+          [
+            32.26,
+            38,
+            0.1
+          ],
+          [
+            36,
+            33,
+            1.16
+          ],
+          [
+            39.21,
+            29,
+            1.95
+          ],
+          [
+            43.1,
+            25,
+            2.06
+          ],
+          [
+            46.6,
+            20,
+            3.56
+          ],
+          [
+            50.38,
+            16,
+            3.78
+          ],
+          [
+            54.52,
+            12,
+            3.64
+          ],
+          [
+            58.96,
+            7,
+            4.2
+          ],
+          [
+            62.73,
+            6,
+            1.43
+          ],
+          [
+            66.43,
+            2,
+            1.73
+          ],
+          [
+            69.8,
+            1,
+            0.64
+          ]
+        ]
+      },
+      {
+        "run": 2,
+        "packets": 1382,
+        "rows": 6573930,
+        "last_batch_seconds": 69.667,
+        "all": {
+          "samples": 16,
+          "mean_abs_seconds": 2.43,
+          "median_abs_seconds": 1.3,
+          "max_abs_seconds": 6.52
+        },
+        "past_half": {
+          "samples": 9,
+          "mean_abs_seconds": 1.23,
+          "median_abs_seconds": 1.16,
+          "max_abs_seconds": 1.96
+        },
+        "sampled": [
+          [
+            14.87,
+            61,
+            6.2
+          ],
+          [
+            18.19,
+            58,
+            6.52
+          ],
+          [
+            21.65,
+            52,
+            3.98
+          ],
+          [
+            24.84,
+            49,
+            4.17
+          ],
+          [
+            28.2,
+            46,
+            4.53
+          ],
+          [
+            32.86,
+            38,
+            1.19
+          ],
+          [
+            36.53,
+            32,
+            1.14
+          ],
+          [
+            39.68,
+            29,
+            0.99
+          ],
+          [
+            42.83,
+            26,
+            0.84
+          ],
+          [
+            46.47,
+            22,
+            1.2
+          ],
+          [
+            49.51,
+            19,
+            1.16
+          ],
+          [
+            53.26,
+            15,
+            1.41
+          ],
+          [
+            56.69,
+            12,
+            0.98
+          ],
+          [
+            60.7,
+            8,
+            0.97
+          ],
+          [
+            64.27,
+            7,
+            1.6
+          ],
+          [
+            68.63,
+            3,
+            1.96
+          ]
+        ]
+      }
+    ],
+    "xugu_batches": [
+      {
+        "batch_size": 5000,
+        "preflight": 0.616,
+        "restore": 14.1266,
+        "verify": 0.4423,
+        "total": 15.1849,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6506
+          ],
+          "execute": [
+            14,
+            1.3634
+          ],
+          "commit": [
+            42,
+            0.0513
+          ],
+          "shape": [
+            29,
+            0.1243
+          ],
+          "write": [
+            28,
+            12.3003
+          ],
+          "totals": [
+            5,
+            0.751
+          ]
+        },
+        "export": 1.6198,
+        "reimport": 13.2653
+      },
+      {
+        "batch_size": 8000,
+        "preflight": 0.6231,
+        "restore": 13.6724,
+        "verify": 0.4402,
+        "total": 14.7357,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6525
+          ],
+          "execute": [
+            14,
+            1.3072
+          ],
+          "commit": [
+            42,
+            0.1457
+          ],
+          "shape": [
+            29,
+            0.1283
+          ],
+          "write": [
+            28,
+            11.8741
+          ],
+          "totals": [
+            5,
+            0.8106
+          ]
+        },
+        "export": 1.7091,
+        "reimport": 12.9324
+      },
+      {
+        "batch_size": 1000,
+        "preflight": 0.6588,
+        "restore": 13.6846,
+        "verify": 0.3667,
+        "total": 14.7101,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6841
+          ],
+          "execute": [
+            14,
+            1.2624
+          ],
+          "commit": [
+            42,
+            0.0501
+          ],
+          "shape": [
+            29,
+            0.1238
+          ],
+          "write": [
+            28,
+            11.9317
+          ],
+          "totals": [
+            5,
+            0.6875
+          ]
+        },
+        "export": 1.7833,
+        "reimport": 19.4474
+      },
+      {
+        "batch_size": 1000,
+        "preflight": 0.5573,
+        "restore": 13.4215,
+        "verify": 0.3844,
+        "total": 14.3632,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6719
+          ],
+          "execute": [
+            14,
+            1.0757
+          ],
+          "commit": [
+            42,
+            0.0464
+          ],
+          "shape": [
+            29,
+            0.1093
+          ],
+          "write": [
+            28,
+            11.7043
+          ],
+          "totals": [
+            5,
+            0.6971
+          ]
+        },
+        "export": 1.5569,
+        "reimport": 13.0319
+      },
+      {
+        "batch_size": 8000,
+        "preflight": 0.5866,
+        "restore": 13.5452,
+        "verify": 0.4206,
+        "total": 14.5524,
+        "stage_s": {
+          "flush": [
+            62,
+            0.675
+          ],
+          "execute": [
+            14,
+            1.1774
+          ],
+          "commit": [
+            42,
+            0.0843
+          ],
+          "shape": [
+            29,
+            0.119
+          ],
+          "write": [
+            28,
+            11.6485
+          ],
+          "totals": [
+            5,
+            0.8241
+          ]
+        },
+        "export": 1.8103,
+        "reimport": 12.8975
+      },
+      {
+        "batch_size": 5000,
+        "preflight": 0.7251,
+        "restore": 19.7161,
+        "verify": 0.3865,
+        "total": 20.8277,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6941
+          ],
+          "execute": [
+            14,
+            1.1165
+          ],
+          "commit": [
+            42,
+            0.0465
+          ],
+          "shape": [
+            29,
+            0.1457
+          ],
+          "write": [
+            28,
+            17.9718
+          ],
+          "totals": [
+            5,
+            0.6941
+          ]
+        },
+        "export": 1.6135,
+        "reimport": 13.0112
+      }
+    ],
+    "xugu_repeat": [
+      {
+        "batch_size": 8000,
+        "preflight": 0.5671,
+        "restore": 13.4253,
+        "verify": 0.4325,
+        "total": 14.4249,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6899
+          ],
+          "execute": [
+            14,
+            1.2923
+          ],
+          "commit": [
+            42,
+            0.0716
+          ],
+          "shape": [
+            29,
+            0.1367
+          ],
+          "write": [
+            28,
+            11.5985
+          ],
+          "totals": [
+            5,
+            0.7437
+          ]
+        },
+        "export": 1.8226,
+        "reimport": 13.3065
+      },
+      {
+        "batch_size": 5000,
+        "preflight": 0.6084,
+        "restore": 13.9034,
+        "verify": 0.4286,
+        "total": 14.9404,
+        "stage_s": {
+          "flush": [
+            62,
+            0.667
+          ],
+          "execute": [
+            14,
+            1.3444
+          ],
+          "commit": [
+            42,
+            0.043
+          ],
+          "shape": [
+            29,
+            0.1207
+          ],
+          "write": [
+            28,
+            12.022
+          ],
+          "totals": [
+            5,
+            0.8303
+          ]
+        },
+        "export": 1.677,
+        "reimport": 13.2555
+      },
+      {
+        "batch_size": 5000,
+        "preflight": 0.5881,
+        "restore": 13.2534,
+        "verify": 0.4171,
+        "total": 14.2586,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6288
+          ],
+          "execute": [
+            14,
+            1.2978
+          ],
+          "commit": [
+            42,
+            0.0444
+          ],
+          "shape": [
+            29,
+            0.1286
+          ],
+          "write": [
+            28,
+            11.4385
+          ],
+          "totals": [
+            5,
+            0.7808
+          ]
+        },
+        "export": 1.7754,
+        "reimport": 13.4445
+      },
+      {
+        "batch_size": 8000,
+        "preflight": 0.638,
+        "restore": 12.9848,
+        "verify": 0.4622,
+        "total": 14.085,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6507
+          ],
+          "execute": [
+            14,
+            1.2345
+          ],
+          "commit": [
+            42,
+            0.1049
+          ],
+          "shape": [
+            29,
+            0.1753
+          ],
+          "write": [
+            28,
+            11.251
+          ],
+          "totals": [
+            5,
+            0.7872
+          ]
+        },
+        "export": 2.0013,
+        "reimport": 13.4415
+      },
+      {
+        "batch_size": 5000,
+        "preflight": 0.5792,
+        "restore": 12.7662,
+        "verify": 0.4381,
+        "total": 13.7835,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6255
+          ],
+          "execute": [
+            14,
+            1.05
+          ],
+          "commit": [
+            42,
+            0.0397
+          ],
+          "shape": [
+            29,
+            0.1219
+          ],
+          "write": [
+            28,
+            11.0144
+          ],
+          "totals": [
+            5,
+            0.8129
+          ]
+        },
+        "export": 1.7278,
+        "reimport": 14.0783
+      },
+      {
+        "batch_size": 8000,
+        "preflight": 0.5956,
+        "restore": 13.0113,
+        "verify": 0.44,
+        "total": 14.0469,
+        "stage_s": {
+          "flush": [
+            62,
+            0.6774
+          ],
+          "execute": [
+            14,
+            1.1387
+          ],
+          "commit": [
+            42,
+            0.0396
+          ],
+          "shape": [
+            29,
+            0.1375
+          ],
+          "write": [
+            28,
+            11.2252
+          ],
+          "totals": [
+            5,
+            0.777
+          ]
+        },
+        "export": 1.7555,
+        "reimport": 13.4674
+      }
+    ],
+    "ob_local": {
+      "requested": true,
+      "server_enabled": true,
+      "local_batches": 80,
+      "insert_batches": 0,
+      "table_count": 12,
+      "row_count": 450525,
+      "measurement": {
+        "preflight": 0.6505,
+        "restore": 12.2085,
+        "verify": 0.7783,
+        "total": 13.6374,
+        "connection_limit": 8,
+        "packets": 80,
+        "max_packet_seconds": 3.9025,
+        "index_seconds": 1.2239
+      }
+    },
+    "polar_temp_storage": [
+      {
+        "used_kib": 1392616,
+        "free_kib": 2801688,
+        "memory_mib": 1415,
+        "cap_mib": 5120
+      },
+      {
+        "used_kib": 1393004,
+        "free_kib": 2801300,
+        "memory_mib": 1416,
+        "cap_mib": 5120
+      },
+      {
+        "used_kib": 1418980,
+        "free_kib": 2775324,
+        "memory_mib": 1467,
+        "cap_mib": 5120
+      },
+      {
+        "used_kib": 1444924,
+        "free_kib": 2749380,
+        "memory_mib": 1517,
+        "cap_mib": 5120
+      },
+      {
+        "used_kib": 1470920,
+        "free_kib": 2723384,
+        "memory_mib": 1568,
+        "cap_mib": 5120
+      },
+      {
+        "used_kib": 1497056,
+        "free_kib": 2697248,
+        "memory_mib": 1620,
+        "cap_mib": 5120
+      }
+    ],
+    "h2_repeat": [
+      {
+        "version": "1.3.2",
+        "jvm": "default",
+        "rows": 12000,
+        "trials": [
+          {
+            "restore": 3.62,
+            "export": 2.19,
+            "peak_private_mib": 90.3,
+            "stage_start": {
+              "connecting": 1.047,
+              "reading": 1.516,
+              "checking": 2.078,
+              "compress": 2.109,
+              "check_zip": 2.125
+            },
+            "listing": 1.593,
+            "checked": 12000
+          },
+          {
+            "restore": 3.44,
+            "export": 1.95,
+            "peak_private_mib": 94.3,
+            "stage_start": {
+              "connecting": 0.828,
+              "reading": 1.296,
+              "checking": 1.828,
+              "compress": 1.859,
+              "check_zip": 1.875
+            },
+            "listing": 1.437,
+            "checked": 12000
+          },
+          {
+            "restore": 3.09,
+            "export": 1.98,
+            "peak_private_mib": 89.3,
+            "stage_start": {
+              "connecting": 0.859,
+              "reading": 1.312,
+              "checking": 1.843,
+              "compress": 1.875,
+              "check_zip": 1.89
+            },
+            "listing": 1.593,
+            "checked": 12000
+          },
+          {
+            "restore": 3.03,
+            "export": 2.19,
+            "peak_private_mib": 92,
+            "stage_start": {
+              "connecting": 0.906,
+              "reading": 1.453,
+              "checking": 2.047,
+              "compress": 2.094,
+              "check_zip": 2.109
+            },
+            "listing": 1.437,
+            "checked": 12000
+          }
+        ]
+      },
+      {
+        "version": "1.4.0",
+        "jvm": "default",
+        "rows": 12000,
+        "trials": [
+          {
+            "restore": 2.77,
+            "export": 2.01,
+            "peak_private_mib": 95.5,
+            "stage_start": {
+              "connecting": 0.906,
+              "reading": 1.453,
+              "checking": 1.875,
+              "compress": 1.906,
+              "check_zip": 1.921
+            },
+            "listing": 1.578,
+            "checked": 12000
+          },
+          {
+            "restore": 2.86,
+            "export": 1.95,
+            "peak_private_mib": 92.9,
+            "stage_start": {
+              "connecting": 0.828,
+              "reading": 1.36,
+              "checking": 1.828,
+              "compress": 1.875,
+              "check_zip": 1.875
+            },
+            "listing": 1.531,
+            "checked": 12000
+          },
+          {
+            "restore": 2.84,
+            "export": 1.95,
+            "peak_private_mib": 94.2,
+            "stage_start": {
+              "connecting": 0.812,
+              "reading": 1.359,
+              "checking": 1.812,
+              "compress": 1.859,
+              "check_zip": 1.875
+            },
+            "listing": 1.578,
+            "checked": 12000
+          },
+          {
+            "restore": 2.81,
+            "export": 1.92,
+            "peak_private_mib": 94.2,
+            "stage_start": {
+              "connecting": 0.86,
+              "reading": 1.407,
+              "checking": 1.797,
+              "compress": 1.828,
+              "check_zip": 1.844
+            },
+            "listing": 1.484,
+            "checked": 12000
+          }
+        ]
+      },
+      {
+        "version": "1.4.0",
+        "jvm": "C1",
+        "rows": 12000,
+        "trials": [
+          {
+            "restore": 2.92,
+            "export": 1.81,
+            "peak_private_mib": 83.6,
+            "stage_start": {
+              "connecting": 0.813,
+              "reading": 1.328,
+              "checking": 1.688,
+              "compress": 1.719,
+              "check_zip": 1.75
+            },
+            "listing": 1.5,
+            "checked": 12000
+          },
+          {
+            "restore": 2.83,
+            "export": 1.97,
+            "peak_private_mib": 82.5,
+            "stage_start": {
+              "connecting": 0.844,
+              "reading": 1.36,
+              "checking": 1.844,
+              "compress": 1.875,
+              "check_zip": 1.891
+            },
+            "listing": 1.516,
+            "checked": 12000
+          },
+          {
+            "restore": 2.78,
+            "export": 1.94,
+            "peak_private_mib": 83.8,
+            "stage_start": {
+              "connecting": 0.843,
+              "reading": 1.343,
+              "checking": 1.812,
+              "compress": 1.843,
+              "check_zip": 1.859
+            },
+            "listing": 1.594,
+            "checked": 12000
+          },
+          {
+            "restore": 2.94,
+            "export": 2.22,
+            "peak_private_mib": 80.8,
+            "stage_start": {
+              "connecting": 1.046,
+              "reading": 1.656,
+              "checking": 2.062,
+              "compress": 2.109,
+              "check_zip": 2.125
+            },
+            "listing": 1.5,
+            "checked": 12000
+          }
+        ]
+      },
+      {
+        "version": "1.4.0",
+        "jvm": "default",
+        "rows": 100000,
+        "trials": [
+          {
+            "restore": 7.69,
+            "export": 4.44,
+            "peak_private_mib": 101.4,
+            "stage_start": {
+              "connecting": 0.922,
+              "reading": 1.453,
+              "checking": 3.969,
+              "compress": 4.187,
+              "check_zip": 4.281
+            },
+            "listing": 1.484,
+            "checked": 100000
+          },
+          {
+            "restore": 7.14,
+            "export": 4.39,
+            "peak_private_mib": 99.4,
+            "stage_start": {
+              "connecting": 0.875,
+              "reading": 1.422,
+              "checking": 3.907,
+              "compress": 4.125,
+              "check_zip": 4.235
+            },
+            "listing": 1.5,
+            "checked": 100000
+          }
+        ]
+      },
+      {
+        "version": "1.4.0",
+        "jvm": "C1",
+        "rows": 100000,
+        "trials": [
+          {
+            "restore": 7.06,
+            "export": 4.23,
+            "peak_private_mib": 89.4,
+            "stage_start": {
+              "connecting": 0.859,
+              "reading": 1.344,
+              "checking": 3.766,
+              "compress": 3.969,
+              "check_zip": 4.078
+            },
+            "listing": 1.563,
+            "checked": 100000
+          },
+          {
+            "restore": 6.78,
+            "export": 4.28,
+            "peak_private_mib": 88.5,
+            "stage_start": {
+              "connecting": 0.812,
+              "reading": 1.328,
+              "checking": 3.828,
+              "compress": 4.015,
+              "check_zip": 4.125
+            },
+            "listing": 1.625,
+            "checked": 100000
+          }
+        ]
+      }
+    ],
+    "desktop_ob": {
+      "rows": 6576935,
+      "tables": 3103,
+      "pause_requested": 479360,
+      "checkpoint": 504505,
+      "resumed_rows": 6072430,
+      "resume_wall_seconds": 126.64,
+      "samples": 58,
+      "verify_samples": 5,
+      "table_mode_samples": 20,
+      "reads": 72,
+      "eta": true,
+      "index_status": true,
+      "verified": true,
+      "monotonic": true
+    },
+    "desktop": {
+      "old": [
+        {
+          "is_old": true,
+          "rows": 200000,
+          "sql_mib": 70.9,
+          "plan": {
+            "seconds": 1.81,
+            "private_mib": 34.6,
+            "rss_mib": 39.6,
+            "samples": 38
+          },
+          "restore": {
+            "seconds": 6.2,
+            "private_mib": 107,
+            "rss_mib": 111.2,
+            "samples": 120
+          },
+          "export": {
+            "seconds": 2.27,
+            "private_mib": 44,
+            "rss_mib": 47.4,
+            "samples": 47
+          },
+          "jdbc_restore": {
+            "seconds": 3.25,
+            "private_mib": 100.3,
+            "rss_mib": 106.9,
+            "samples": 68
+          },
+          "jdbc_export": {
+            "seconds": 1.94,
+            "private_mib": 93.8,
+            "rss_mib": 98.4,
+            "samples": 40
+          }
+        },
+        {
+          "is_old": true,
+          "rows": 200000,
+          "sql_mib": 70.9,
+          "plan": {
+            "seconds": 1.8,
+            "private_mib": 41.9,
+            "rss_mib": 46.2,
+            "samples": 37
+          },
+          "restore": {
+            "seconds": 6.91,
+            "private_mib": 108.1,
+            "rss_mib": 112.5,
+            "samples": 138
+          },
+          "export": {
+            "seconds": 2.47,
+            "private_mib": 42,
+            "rss_mib": 41.3,
+            "samples": 51
+          },
+          "jdbc_restore": {
+            "seconds": 3.08,
+            "private_mib": 100.3,
+            "rss_mib": 106.8,
+            "samples": 65
+          },
+          "jdbc_export": {
+            "seconds": 1.94,
+            "private_mib": 91.9,
+            "rss_mib": 96.8,
+            "samples": 40
+          }
+        }
+      ],
+      "new": [
+        {
+          "is_old": false,
+          "rows": 200000,
+          "sql_mib": 70.9,
+          "plan": {
+            "seconds": 1.55,
+            "private_mib": 36.6,
+            "rss_mib": 39.8,
+            "samples": 32
+          },
+          "restore": {
+            "seconds": 5.09,
+            "private_mib": 106.3,
+            "rss_mib": 110.6,
+            "samples": 97
+          },
+          "export": {
+            "seconds": 2.41,
+            "private_mib": 37.3,
+            "rss_mib": 41.4,
+            "samples": 50
+          },
+          "jdbc_restore": {
+            "seconds": 2.77,
+            "private_mib": 88.7,
+            "rss_mib": 99.9,
+            "samples": 58
+          },
+          "jdbc_export": {
+            "seconds": 1.91,
+            "private_mib": 95.9,
+            "rss_mib": 101,
+            "samples": 39
+          }
+        },
+        {
+          "is_old": false,
+          "rows": 200000,
+          "sql_mib": 70.9,
+          "plan": {
+            "seconds": 1.56,
+            "private_mib": 36.7,
+            "rss_mib": 39.9,
+            "samples": 32
+          },
+          "restore": {
+            "seconds": 4.86,
+            "private_mib": 106.6,
+            "rss_mib": 110.5,
+            "samples": 97
+          },
+          "export": {
+            "seconds": 2.19,
+            "private_mib": 36,
+            "rss_mib": 40.3,
+            "samples": 46
+          },
+          "jdbc_restore": {
+            "seconds": 2.8,
+            "private_mib": 87,
+            "rss_mib": 98.2,
+            "samples": 58
+          },
+          "jdbc_export": {
+            "seconds": 2.17,
+            "private_mib": 93.8,
+            "rss_mib": 97.9,
+            "samples": 45
+          }
+        }
+      ]
+    },
+    "unit_count": 113,
+    "offline_dialects": 28,
+    "roundtrip_checks": [
+      "exact count",
+      "sum of id",
+      "count of non-null label",
+      "secondary index after both imports"
+    ],
+    "disconnect": {
+      "paused_rows": 4500,
+      "final_rows": 110000,
+      "metadata_queries": 244,
+      "rollback_copy_preserved": true,
+      "concurrent_update_rejected": true,
+      "connection_error": 2006,
+      "metadata_attempts": 1,
+      "resume_tables": 132,
+      "resume_rows": 264,
+      "replayed_inserts": 0
+    },
+    "estimated_finish": [
+      {
+        "version": "old",
+        "run": 1,
+        "observations": 30,
+        "with_eta": 21,
+        "max_change_seconds": 65,
+        "max_adjacent_change_seconds": 27
+      },
+      {
+        "version": "old",
+        "run": 2,
+        "observations": 46,
+        "with_eta": 30,
+        "max_change_seconds": 107,
+        "max_adjacent_change_seconds": 19
+      },
+      {
+        "version": "new",
+        "run": 1,
+        "observations": 29,
+        "with_eta": 16,
+        "max_change_seconds": 3,
+        "max_adjacent_change_seconds": 3
+      },
+      {
+        "version": "new",
+        "run": 2,
+        "observations": 28,
+        "with_eta": 16,
+        "max_change_seconds": 3,
+        "max_adjacent_change_seconds": 3
+      }
+    ],
+    "index_bench": [
+      {
+        "version": "old",
+        "statements": 200000,
+        "sql_bytes": 13866747,
+        "index_bytes": 7744571,
+        "parse": 1.6983,
+        "limit_checks": 0.13136,
+        "save": 0.5641,
+        "reload": 0.1401,
+        "pack": 0.6494,
+        "peak_commit_mib": 79.66,
+        "peak_working_set_mib": 92.19,
+        "packets": 53,
+        "sql_sha256": "ca648c0319073bc017c948ff67345ce64d44a3b2c958aabd6aad460360065bec",
+        "values_sha256": "5671d4e45b30f75da2fd9de048835cfdb8d755ff88d5fd96d0a73a485773426a",
+        "packets_sha256": "1e5707cee6add1477f6bb0a65de2d96a3699b06eb1c03873bbae98b880404501",
+        "index_sha256": "6c6433401ed68fb3c37339c65cc8b7819260f664b2ebcb33a11c758cf99309bd",
+        "phase_peaks_commit_and_ws": {
+          "parse": [
+            47.1,
+            48.84
+          ],
+          "save": [
+            79.66,
+            92.19
+          ],
+          "load": [
+            79.66,
+            92.19
+          ]
+        }
+      },
+      {
+        "version": "new",
+        "statements": 200000,
+        "sql_bytes": 13866747,
+        "index_bytes": 10401357,
+        "parse": 0.5871,
+        "limit_checks": 0.00068,
+        "save": 0.0993,
+        "reload": 0.0707,
+        "pack": 0.2672,
+        "peak_commit_mib": 53.16,
+        "peak_working_set_mib": 63.24,
+        "packets": 54,
+        "sql_sha256": "ca648c0319073bc017c948ff67345ce64d44a3b2c958aabd6aad460360065bec",
+        "values_sha256": "5671d4e45b30f75da2fd9de048835cfdb8d755ff88d5fd96d0a73a485773426a",
+        "packets_sha256": "a64f20ddb407b7db73bec5dac4f8ff1a219adafef480b54150b22c6c9c9fa279",
+        "index_sha256": "6c6433401ed68fb3c37339c65cc8b7819260f664b2ebcb33a11c758cf99309bd",
+        "phase_peaks_commit_and_ws": {
+          "parse": [
+            49.03,
+            51.24
+          ],
+          "save": [
+            53.16,
+            63.24
+          ],
+          "load": [
+            53.16,
+            63.24
+          ]
+        }
+      },
+      {
+        "version": "new",
+        "statements": 200000,
+        "sql_bytes": 13866747,
+        "index_bytes": 10401357,
+        "parse": 0.5492,
+        "limit_checks": 0.00064,
+        "save": 0.1092,
+        "reload": 0.0715,
+        "pack": 0.2849,
+        "peak_commit_mib": 52.35,
+        "peak_working_set_mib": 62.74,
+        "packets": 54,
+        "sql_sha256": "ca648c0319073bc017c948ff67345ce64d44a3b2c958aabd6aad460360065bec",
+        "values_sha256": "5671d4e45b30f75da2fd9de048835cfdb8d755ff88d5fd96d0a73a485773426a",
+        "packets_sha256": "a64f20ddb407b7db73bec5dac4f8ff1a219adafef480b54150b22c6c9c9fa279",
+        "index_sha256": "6c6433401ed68fb3c37339c65cc8b7819260f664b2ebcb33a11c758cf99309bd",
+        "phase_peaks_commit_and_ws": {
+          "parse": [
+            46.05,
+            48.67
+          ],
+          "save": [
+            52.35,
+            62.74
+          ],
+          "load": [
+            52.35,
+            62.74
+          ]
+        }
+      },
+      {
+        "version": "old",
+        "statements": 200000,
+        "sql_bytes": 13866747,
+        "index_bytes": 7744571,
+        "parse": 1.45,
+        "limit_checks": 0.10257,
+        "save": 0.5383,
+        "reload": 0.1366,
+        "pack": 0.491,
+        "peak_commit_mib": 79.21,
+        "peak_working_set_mib": 91.92,
+        "packets": 53,
+        "sql_sha256": "ca648c0319073bc017c948ff67345ce64d44a3b2c958aabd6aad460360065bec",
+        "values_sha256": "5671d4e45b30f75da2fd9de048835cfdb8d755ff88d5fd96d0a73a485773426a",
+        "packets_sha256": "1e5707cee6add1477f6bb0a65de2d96a3699b06eb1c03873bbae98b880404501",
+        "index_sha256": "6c6433401ed68fb3c37339c65cc8b7819260f664b2ebcb33a11c758cf99309bd",
+        "phase_peaks_commit_and_ws": {
+          "parse": [
+            46.61,
+            48.53
+          ],
+          "save": [
+            79.21,
+            91.92
+          ],
+          "load": [
+            79.21,
+            91.92
+          ]
+        }
+      },
+      {
+        "version": "development",
+        "statements": 3000000,
+        "sql_bytes": 218666747,
+        "index_bytes": 156009547,
+        "parse": 12.6198,
+        "save": 1.3804,
+        "reload": 1.2527,
+        "pack": 4.911,
+        "peak_commit_mib": 326.6,
+        "peak_working_set_mib": 311.66,
+        "packets": 846,
+        "sql_sha256": "afafc49a36e30bf598b8216c60d61db502dcb1a7380618f2e629236e5c48edb9",
+        "values_sha256": "5aa056537a3a1da0597882cf44142271d00a93f2718bc1afbf4aa059abce1eaf",
+        "packets_sha256": "832106106c357e937ebabe4d6da3ee2438e103e5964e45887b1e05a8da0b7fc6"
+      },
+      {
+        "version": "development",
+        "statements": 6576935,
+        "sql_bytes": 483359937,
+        "index_bytes": 342020467,
+        "parse": 25.8313,
+        "limit_checks": 0.00062,
+        "save": 3.0906,
+        "reload": 3.2851,
+        "pack": 12.2557,
+        "peak_commit_mib": 702.3,
+        "peak_working_set_mib": 664.38,
+        "packets": 1870,
+        "sql_sha256": "ddce214c106229cffe7daa24db84871b28f9e8a28aca9638a1d6b72ffac20aac",
+        "values_sha256": "d9c362760a9d71a3827f10c3dceb6ffb4ee59ba2fb18cecb3055204187431e01",
+        "packets_sha256": "924d804bc73e3483bf9ed11b8c8d1c714c8005f213496394b10afec3ec01f1b7",
+        "index_sha256": "68b13e514cf3da6c8a1e83fc3323e6012f7ccae49d6d732bc118dfd6a821c6cb",
+        "phase_peaks_commit_and_ws": {
+          "parse": [
+            702.3,
+            664.38
+          ],
+          "save": [
+            702.3,
+            664.38
+          ],
+          "load": [
+            702.3,
+            664.38
+          ]
+        }
+      },
+      {
+        "version": "new",
+        "statements": 6576935,
+        "sql_bytes": 483359937,
+        "index_bytes": 342020467,
+        "parse": 20.4176,
+        "limit_checks": 0.00059,
+        "save": 3.0355,
+        "reload": 2.6163,
+        "pack": 11.1881,
+        "peak_commit_mib": 404.96,
+        "peak_working_set_mib": 383.84,
+        "packets": 1870,
+        "sql_sha256": "ddce214c106229cffe7daa24db84871b28f9e8a28aca9638a1d6b72ffac20aac",
+        "values_sha256": "d9c362760a9d71a3827f10c3dceb6ffb4ee59ba2fb18cecb3055204187431e01",
+        "packets_sha256": "924d804bc73e3483bf9ed11b8c8d1c714c8005f213496394b10afec3ec01f1b7",
+        "index_sha256": "68b13e514cf3da6c8a1e83fc3323e6012f7ccae49d6d732bc118dfd6a821c6cb",
+        "phase_peaks_commit_and_ws": {
+          "parse": [
+            398.43,
+            369.7
+          ],
+          "save": [
+            404.96,
+            383.84
+          ],
+          "load": [
+            404.96,
+            383.84
+          ]
+        }
+      }
+    ],
+    "informix": {
+      "post_lock_wait_small_roundtrips": [
+        {
+          "rows": 9525,
+          "preflight_through_verify": 0.8952,
+          "export": 0.4715,
+          "reimport": 0.6646
+        },
+        {
+          "rows": 9525,
+          "preflight_through_verify": 0.8786,
+          "export": 0.4776,
+          "reimport": 0.7211
+        },
+        {
+          "rows": 9525,
+          "preflight_through_verify": 0.9554,
+          "export": 0.6143,
+          "reimport": 0.7247
+        },
+        {
+          "rows": 9525,
+          "preflight_through_verify": 0.9455,
+          "export": 0.4527,
+          "reimport": 0.7001
+        },
+        {
+          "rows": 9525,
+          "preflight_through_verify": 1.0903,
+          "export": 0.4708,
+          "reimport": 0.688
+        }
+      ],
+      "legacy_default_locale": {
+        "ascii_rows": 2000,
+        "checks": [
+          "id sum",
+          "value",
+          "count",
+          "fingerprint"
+        ]
+      },
+      "partial_driver_rejected": true,
+      "custom_driver_probe_passed": true,
+      "process_stage_removed": true
+    },
+    "gaussdb_tuning": [
+      {
+        "sha256": "f84ec68ea16aeadbbbfaea278fb2d2074bfdec8683622739bbf96447553b3067",
+        "rows": 80525,
+        "mode_override": "native sets batchMode=on with rewriting off. rewrite sets batchMode=off and reWriteBatchedInserts=true.",
+        "rounds": [
+          {
+            "mode": "native",
+            "preflight": 0.2961,
+            "restore": 2.3965,
+            "verify": 0.4739,
+            "total": 3.1665,
+            "export": 1.0008,
+            "reimport": 2.4059
+          },
+          {
+            "mode": "rewrite",
+            "preflight": 0.3409,
+            "restore": 2.1218,
+            "verify": 0.3385,
+            "total": 2.8012,
+            "export": 0.8912,
+            "reimport": 2.2581
+          },
+          {
+            "mode": "rewrite",
+            "preflight": 0.3411,
+            "restore": 2.3535,
+            "verify": 0.4072,
+            "total": 3.1018,
+            "export": 0.9698,
+            "reimport": 2.4602
+          },
+          {
+            "mode": "native",
+            "preflight": 0.2922,
+            "restore": 2.0391,
+            "verify": 0.3614,
+            "total": 2.6927,
+            "export": 0.9167,
+            "reimport": 2.342
+          }
+        ]
+      },
+      {
+        "sha256": "9bc430df3a31b4f9457ca00d70753809172d5ce0cd7ca25b4e0cfc2e45bba95b",
+        "rows": 320525,
+        "mode_override": "native sets batchMode=on with rewriting off. rewrite sets batchMode=off and reWriteBatchedInserts=true.",
+        "rounds": [
+          {
+            "mode": "rewrite",
+            "preflight": 1.0235,
+            "restore": 8.4492,
+            "verify": 0.9412,
+            "total": 10.4139,
+            "export": 3.1176,
+            "reimport": 8.2688
+          },
+          {
+            "mode": "native",
+            "preflight": 0.9342,
+            "restore": 7.0596,
+            "verify": 0.8729,
+            "total": 8.8667,
+            "export": 2.9385,
+            "reimport": 8.704
+          },
+          {
+            "mode": "native",
+            "preflight": 1.1286,
+            "restore": 7.091,
+            "verify": 0.8732,
+            "total": 9.0928,
+            "export": 3.0122,
+            "reimport": 8.1114
+          },
+          {
+            "mode": "rewrite",
+            "preflight": 1.0336,
+            "restore": 7.5352,
+            "verify": 0.8567,
+            "total": 9.4255,
+            "export": 2.9296,
+            "reimport": 8.0575
+          }
+        ]
+      }
+    ],
+    "desktop_preview": [
+      {
+        "kind": ".sql",
+        "sql_sha256": "695f9f9846c4386b7ffb9b0612c0a2e170f0f6183c948ebe2c7a9c237b1f1369",
+        "tables": 3103,
+        "visible_rows": 6576935,
+        "first": [
+          6.6778,
+          6.8315,
+          6.2047
+        ],
+        "repeated": [
+          1.319,
+          1.4518,
+          1.2698
+        ],
+        "first_median": 6.6778,
+        "repeated_median": 1.319
+      },
+      {
+        "kind": ".zip",
+        "sql_sha256": "695f9f9846c4386b7ffb9b0612c0a2e170f0f6183c948ebe2c7a9c237b1f1369",
+        "tables": 3103,
+        "visible_rows": 6576935,
+        "first": [
+          8.2558,
+          7.7084,
+          7.6321
+        ],
+        "repeated": [
+          2.4806,
+          2.5031,
+          2.4132
+        ],
+        "first_median": 7.7084,
+        "repeated_median": 2.4806
+      }
+    ],
+    "ob_final": {
+      "fixture": "ZIP, 6,576,935 rows / 3,103 tables",
+      "engine_stamp": "afc71a2c9da314905ec03d8d038bfce3132d431001271b95ae65b2db079d611f",
+      "preflight_s": 9.83,
+      "checkpoint_rows": 197736,
+      "resumed_rows": 6379199,
+      "resume_s": 177.83,
+      "metadata_queries": 99,
+      "ui_samples": 88,
+      "total_rows": 6576935,
+      "objects": 3103,
+      "verified": "UI, index, independent aggregates"
+    }
+  },
+  "extended_checks": {
+    "informix": {
+      "measured_sha256": "f21c8abe0d2e1e9bbfed1fe16053e1e0544520ae009b4b30e96574508e07274a",
+      "baseline_limitation": "1.3.2 rejected the UTF-8 database with IX000/-23197. Its packaged driver also lacks the BSON dependency required to read table metadata.",
+      "checked_rows": [
+        1,
+        17,
+        200000
+      ],
+      "selected_values_per_roundtrip": 6,
+      "fault_injection": [
+        "plan",
+        "preflight",
+        "rollback",
+        "resume",
+        "verify",
+        "keep",
+        "conflict",
+        "file-drift",
+        "index-drift",
+        "same-count-corruption"
+      ]
+    },
+    "gaussdb": {
+      "measured_sha256": "22bbbb7b0250668bd7adf89e6adc9e6d39b8a5b1e9fd8980c056b0472e741f92",
+      "baseline_limitation": "1.3.2 rejected the successful SQLSTATE 00000 implicit primary-key index notice during table creation.",
+      "checked_rows": [
+        1,
+        17,
+        200000
+      ],
+      "selected_values_per_roundtrip": 6,
+      "fault_injection": [
+        "plan",
+        "preflight",
+        "rollback",
+        "resume",
+        "verify",
+        "keep",
+        "conflict",
+        "file-drift",
+        "index-drift",
+        "same-count-corruption"
+      ],
+      "null_first": {
+        "rows": 256,
+        "batch_rows": 127,
+        "nonnull_labels": 253,
+        "types": [
+          "timestamp",
+          "date",
+          "decimal",
+          "varchar"
+        ]
+      }
+    },
+    "db2": {
+      "measured_sha256": "06b423227276369b775520ddfe43be78f577fdf3c7d818bd8e1eff8fe9b45d9c",
+      "checked_rows": [
+        1,
+        17,
+        200000
+      ],
+      "selected_values_per_roundtrip": 6,
+      "fault_injection": [
+        "plan",
+        "preflight",
+        "rollback",
+        "resume",
+        "verify",
+        "keep",
+        "conflict",
+        "file-drift",
+        "index-drift",
+        "same-count-corruption"
+      ],
+      "null_first": {
+        "rows": 256,
+        "batch_rows": 127,
+        "nonnull_labels": 253,
+        "types": [
+          "timestamp",
+          "date",
+          "decimal",
+          "varchar"
+        ]
+      },
+      "container": {
+        "private_ipc": true,
+        "additional_capabilities": [
+          "IPC_OWNER"
+        ],
+        "bind_mounts": 0,
+        "privileged": false
+      },
+      "primary_key_not_null": true
+    }
+  }
+}

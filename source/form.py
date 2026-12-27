@@ -14,6 +14,7 @@ from dump import Stop
 import runtime
 from restore import VALIDATED
 from engine_bridge import RUNNABLE,TLS_ENGINES
+from transfer_ui import TransferStrip, show_review
 
 NAMES={k:p.label or k for k,p in PROFILES.items()}
 NAMES.update({'oceanbase-mysql':'OceanBase · MySQL','oceanbase-oracle':'OceanBase · Oracle',
@@ -59,6 +60,8 @@ class FileDrop(QFrame):
         self.demo.setToolTip('载入内置的 SQLite 演示脚本。不会连接外部服务器。')
         line.addWidget(self.demo)
         self.browse=button('选择备份','alt','folder',self.pick)
+        self.details=button('表清单','link','table',lambda:show_review(self,self.entries,self.total))
+        line.addWidget(self.details)
         line.addWidget(self.inspect)
         line.addWidget(self.browse)
         self.set_file('',False)
@@ -86,7 +89,12 @@ class FileDrop(QFrame):
         self.demo.setVisible(not name)
         self.reset_info()
         if notify:self.changed.emit(name)
+    def clear_preview(self):
+        self.entries=[]
+        self.total=0
+        self.details.hide()
     def reset_info(self):
+        self.clear_preview()
         if not self.path:
             self.subtitle.display('UTF-8 SQL  ·  .sql.gz  ·  单脚本 ZIP')
             return
@@ -98,8 +106,11 @@ class FileDrop(QFrame):
             self.subtitle.display(f'{FORMATS[fmt]}    ·    {size_text(size)}    ·    {info}')
         except Stop as exc:self.subtitle.display(str(exc))
         except OSError:self.subtitle.display('原文件不可用，请重新选择备份。')
-    def counts(self,event):
+    def counts(self,event,entries=()):
         t=event.get('tables',0);r=event.get('rows',0);v=event.get('views',0)
+        self.entries=entries
+        self.total=t
+        self.details.setVisible(bool(entries))
         info=f'{t:,} 张表    ·    {r:,} 行'
         if v:info+=f'    ·    {v:,} 个视图'
         if event.get('skipped_drops'):info+=f'    ·    已忽略 {event["skipped_drops"]} 条 DROP'
@@ -150,15 +161,16 @@ class Advanced(Dialog):
         if k=='oceanbase-mysql':
             add('replace','重建指定表并保留旧表','仅填写已确认允许重建的表')
             par=combo()
-            for val,text in (('8','8 路并发（推荐）'),('1','1 路（单连接）'),('2','2 路并发'),('4','4 路并发'),('12','12 路并发'),('16','16 路并发')):
+            for val,text in (('8','8 路上限（自动调节）'),('1','1 路（单连接）'),('2','2 路并发'),('4','4 路并发'),('12','12 路并发'),('16','16 路并发')):
                 par.addItem(text,val)
             par_val=str(data.get('parallel') or '8')
             if par.findData(par_val)<0 and par_val.isdigit() and 1<=int(par_val)<=16:
                 par.addItem(f'{par_val} 路并发',par_val)
             idx=par.findData(par_val)
             par.setCurrentIndex(idx if idx>=0 else 0)
-            self.items['parallel']=par;l.addWidget(field('并行连接数',par))
-            tick('local','对大表尝试内存批量装载（默认并发 INSERT 通常更快；无权限时自动回退）')
+            self.items['parallel']=par;l.addWidget(field('并行连接上限',par))
+            par.setToolTip('实际写入并发会按租户的内存压力和每批耗时自动调低或恢复。')
+            tick('local','尝试内存批量装载（需要 LOCAL 权限，默认使用并发 INSERT）')
         else:
             if k!='sqlite':
                 par=combo()
@@ -175,7 +187,7 @@ class Advanced(Dialog):
         if k not in VALIDATED:tick('trial','我确认目标是允许试验的隔离库')
         self.options_scroll=self.scrolling_body(group,255 if k=='oceanbase-mysql' else 175)
         if k=='oceanbase-mysql':
-            call=label('小表建表与大表并发写入自动重叠执行，大表完成后重建二级索引；指定重建的表会保留旧表。','warning',True)
+            call=label('可同时创建小表和写入大表。大表的普通索引可在写入后创建，唯一索引全程生效。重建表会保留原表。','warning',True)
             form.addWidget(call)
         self.bottom('保存选项')
     def values(self):
@@ -212,7 +224,9 @@ class RestoreForm(QWidget):
         self.card,l=frame('card',m=(22,15,22,17),s=13)
         self.card.setSizePolicy(GROW,FIT)
         title=box(h=True,s=9)
-        title.addWidget(symbol('db',SEA,21))
+        self.connection_bar=title
+        self.connection_icon=symbol('db',SEA,21)
+        title.addWidget(self.connection_icon)
         title.addWidget(label('源数据库' if exporting else '目标数据库','heading'))
         self.mode_box,segments=frame('segments',True,3,1)
         self.modes=QButtonGroup(self)
@@ -327,6 +341,8 @@ class RestoreForm(QWidget):
         layout.addWidget(self.bar)
         self.note=label('','muted',True);layout.addWidget(self.note);self.note.hide()
         layout.addStretch(1)
+        self.transfer=TransferStrip()
+        main.addWidget(self.transfer)
         self.footer,f=frame('foot',True,(32,15,32,16),12)
         self.footer.setSizePolicy(GROW,FIT)
         self.dot=symbol('info','#647F80',17)
@@ -335,6 +351,9 @@ class RestoreForm(QWidget):
         self.secondary=button('仅预检','alt','scan',lambda:self.action.emit('preflight') if not self.job else self.new_form())
         self.primary=button('预检并还原','main','arrow',self.run)
         self.primary.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.cancel_check=button('取消检查','alt')
+        self.cancel_check.hide()
+        f.addWidget(self.cancel_check)
         f.addWidget(self.secondary);f.addWidget(self.primary)
         main.addWidget(self.footer)
         for k in ('host','port','database','user','schema'):
@@ -365,7 +384,8 @@ class RestoreForm(QWidget):
                'data_only':'仅数据','local':'内存装载','trial':'隔离试验','server':'服务别名'}
         selected=[v for k,v in names.items() if self.extra.get(k)]
         if self.key()!='sqlite' and self.extra.get('parallel'):
-            selected.append(f"并行 {self.extra['parallel']} 路")
+            prefix='并发上限' if self.key()=='oceanbase-mysql' else '并行'
+            selected.append(f"{prefix} {self.extra['parallel']} 路")
         self.desc.display('  ·  '.join(selected) if selected else '遇到同名对象时停止，完成后自动复核')
 
     def show_secret(self,active):
@@ -455,6 +475,7 @@ class RestoreForm(QWidget):
     def target_changed(self,field):
         if self.freeze:return
         self.initial()
+        if self.drop.entries:self.drop.reset_info()
         if field in ('user','host','port','database','schema'):
             self.clear_secret()
         if self.conn.currentData()=='private':self.conn.setCurrentIndex(0)
@@ -593,7 +614,22 @@ class RestoreForm(QWidget):
         self.initial()
         self.area.verticalScrollBar().setValue(0)
 
+    def checking(self,action):
+        self.transfer.start('connect' if action=='connect' else 'identify')
+        if action in ('plan','preflight'):
+            self.drop.reset_info()
+            self.secondary.hide()
+            self.primary.hide()
+            self.cancel_check.setEnabled(True)
+            self.cancel_check.show()
+
     def busy(self,active):
+        if not active:
+            self.transfer.finish()
+            self.cancel_check.hide()
+            if not self.exporting:
+                self.secondary.show()
+                self.primary.show()
         self._busy=active
         self.card.setEnabled(not active)
         self.drop.setEnabled(not active)
@@ -602,11 +638,14 @@ class RestoreForm(QWidget):
 
 
 class Confirmation(Dialog):
-    def __init__(self,parent,v,event,action):
+    def __init__(self,parent,v,event,action,entries=()):
         super().__init__(parent,'核对还原范围',595)
         layout=self.layout_box
         row=box(h=True,s=9);row.addWidget(symbol('shield',SEA,24))
         row.addWidget(label('确认写入目标库' if action=='restore' else '确认从断点续跑','heading'),1)
+        if entries:
+            show=button('表清单','link','table',lambda:show_review(self,entries,event.get('tables',0)))
+            row.addWidget(show)
         layout.addLayout(row)
         target=v['database'] if v['engine']=='sqlite' else v['host']+'  /  '+str(v['port'])+'  /  '+v['database']
         card,l=frame('quiet',m=16,s=11)
@@ -630,7 +669,8 @@ class Confirmation(Dialog):
         if v.get('replace'):pair('重建表',v['replace']+'  ·  保留原表')
         if v.get('data_only'):pair('表策略','仅向已建的空表导入数据')
         if v.get('trial'):pair('环境','授权的隔离试验库')
-        if v.get('parallel'):pair('并行连接',f"{v['parallel']} 路并发")
+        if v.get('parallel'):
+            pair('并发上限' if v['engine']=='oceanbase-mysql' else '并行连接',f"{v['parallel']} 路")
         if v.get('local'):pair('装载','允许大表使用内存批量装载')
         self.details_scroll=self.scrolling_body(card,265,355)
         text='写入完成后自动复核。请确认来源可信、空间充足，且已停止其他写入。'

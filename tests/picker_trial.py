@@ -93,6 +93,12 @@ def exercise():
     assert app.applicationName()=='DBTurbo'
     assert w.windowTitle()==app.applicationDisplayName()=='DBTurbo · 数据库快传助手'
     if text.value:assert text.value==w.windowTitle()
+    for index,page in [(0,w.form),(5,w.export)]:
+        w.navigate(index);process()
+        assert page.area.horizontalScrollBar().maximum()==0,(index,page.area.viewport().size())
+        assert page.driver.geometry().right()<page.card.width()
+        assert page.probe.geometry().right()<page.card.width()
+    w.navigate(0);process()
     from PySide6.QtWidgets import QLabel
     for k,v in [('logo','DBTurbo'),('subLogo','数据库快传助手')]:
         parts=[c for c in w.side.findChildren(QLabel) if c.property('look')==k]
@@ -151,7 +157,8 @@ def exercise():
     assert w.drivers.empty.isVisible() and not w.drivers.table.isVisible()
     w.drivers.search.clear()
     w.navigate(0);form.conn.setCurrentIndex(0);form.area.verticalScrollBar().setValue(0)
-    w.resize(880,min(500,screen.height()-62));process()
+    w.resize(min(880,screen.width()-26),min(500,screen.height()-62));process()
+    assert w.width()<=screen.width()-12 and w.height()<=screen.height()-42
     p=show(db);capture('picker-small',p)
     keystroke(p.input,Qt.Key.Key_Escape)
     db.setCurrentIndex(db.findData('oceanbase-mysql'));process()

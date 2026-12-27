@@ -10,11 +10,15 @@ APP_ID='io.github.sqlrestorekit.desktop'
 NATIVE={'arm':('arm64','arm64'),'mac':('amd64','x64')}
 STAMP=(2026,12,26,0,0,0)
 
-def launcher(arch):
+def launcher(arch,stage):
     out=B/('DBTurbo-'+arch)
     env=dict(os.environ,GOROOT=str(B/'go'),GOCACHE=str(B/'gocache'),GOPATH=str(B/'gopath'),GOTMPDIR=str(B),
              GOFLAGS='',GOENV='off',GOTOOLCHAIN='local',GOPROXY='off',GOTELEMETRY='off',CGO_ENABLED='0',GOOS='darwin',GOARCH=arch)
     sp.run([str(B/'go/bin/go.exe'),'build','-buildvcs=false','-trimpath','-ldflags','-s -w -buildid=','-o',str(out),'.'],
+           cwd=ROOT/'launcher',check=True,env=env)
+    helper=safe(stage,'assets/updater')
+    sp.run([str(B/'go/bin/go.exe'),'build','-buildvcs=false','-trimpath','-ldflags',
+            '-s -w -buildid= -X main.version='+VERSION,'-o',str(helper),'./updater'],
            cwd=ROOT/'launcher',check=True,env=env)
     return out
 
@@ -44,7 +48,7 @@ def release(target):
     root=safe(B,'apple-'+FLAVOR+'-'+target+'/DBTurbo.app/Contents')
     exe=safe(root,'MacOS/DBTurbo')
     exe.parent.mkdir(parents=True,exist_ok=True)
-    shutil.copyfile(launcher(arch),exe)
+    shutil.copyfile(launcher(arch,stage),exe)
     info=dict(CFBundleName='DBTurbo',CFBundleDisplayName='DBTurbo',CFBundleExecutable='DBTurbo',
               CFBundleIdentifier=APP_ID,CFBundleIconFile='icon.icns',CFBundleInfoDictionaryVersion='6.0',
               CFBundleDevelopmentRegion='zh_CN',CFBundleLocalizations=['zh_CN','en'],CFBundlePackageType='APPL',

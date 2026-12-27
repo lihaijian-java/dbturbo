@@ -53,7 +53,8 @@ QLabel[look="value"] {font-size:22px;font-family:"$NUMBER";font-weight:600;color
 QLabel[look="mono"] {font-size:13px;font-family:"$MONO";color:#455F65;}
 QLabel[look="success"] {font-size:13px;color:#087366;font-weight:600;}
 QLabel[look="warning"] {font-size:13px;color:#915510;}
-QLabel[look="navCap"] {font-size:12px;font-weight:500;color:#8DB1AD;}
+QPushButton[role="version"]{font-size:12px;font-weight:500;background:transparent;color:#A5D2CA;text-align:left;border:1px solid transparent;min-height:30px;padding:0 8px;}
+QPushButton[role="version"]:hover,QPushButton[role="version"]:focus{background:#1D464A;color:#FFFFFF;border-color:#37615F;}
 QLabel[look="logo"] {font-family:"$NUMBER";font-size:21px;font-weight:700;color:#F8FFFD;}
 QLabel[look="subLogo"] {font-size:12px;font-weight:500;color:#ACDCD4;letter-spacing:0.7px;}
 QLabel[look="badge"] {font-size:12px;font-weight:500;padding:4px 9px;border-radius:6px;color:#087166;background:#E1F4EE;}
@@ -81,7 +82,7 @@ QPushButton[role="nav"]:focus{border:1px solid #65BFB0;}
 QPushButton[role="strip"] {background:white;border:1px solid #DBE4E3;border-radius:11px;text-align:left;min-height:48px;font-size:14px;padding:0 18px;}
 QPushButton[role="strip"]:hover{border:1px solid #7FBEB1;background:#FAFFFC;}
 QPushButton:disabled,QPushButton[role="main"]:disabled,QPushButton[role="alt"]:disabled,QPushButton[role="link"]:disabled,QPushButton[role="soft"]:disabled {background:#EDF2F2;border-color:#E5EDEC;color:#8A9E9D;}
-QPushButton[role="nav"]:disabled {background:transparent;color:#7D9C99;}
+QPushButton[role="nav"]:disabled,QPushButton[role="version"]:disabled {background:transparent;color:#89ABA6;border-color:transparent;}
 QToolButton{background:transparent;border:none;border-radius:6px;padding:3px;}
 QToolButton:hover{background:#DBF1EB;}
 QLineEdit,QComboBox{background:#FFFFFF;color:#162F36;border:1px solid #CFDAD9;border-radius:7px;min-height:37px;font-size:14px;padding:0 11px;}
@@ -269,9 +270,10 @@ class Dialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(title);self.setModal(True)
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint,False)
-        self.setMinimumWidth(min(width,max(420,parent.width()-50)))
         screen=parent.screen().availableGeometry()
-        self.limit=max(310,min(parent.window().height()-12,screen.height()-65))
+        self.setMaximumWidth(max(240,screen.width()-32))
+        self.setMinimumWidth(min(width,self.maximumWidth(),max(420,parent.width()-50)))
+        self.limit=max(240,min(parent.window().height()-12,screen.height()-65))
         self.tight=self.limit<540
         self.layout_box=box(self,m=(20,14,20,14) if self.tight else (25,21,25,23),s=10 if self.tight else 15)
     def scrolling_body(self,widget,reserve,maximum=500):

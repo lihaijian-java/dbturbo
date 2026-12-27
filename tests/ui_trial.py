@@ -45,9 +45,15 @@ def until(predicate,limit=60):
     for _ in range(3):app.processEvents()
     if errors:raise AssertionError(errors)
 
-def action(w,which,expect,allow=False,pause=False,*,selector=None,cancel_export=False,limit=120):
-    result=[];prompts=[]
+def action(w,which,expect,allow=False,pause=False,*,selector=None,cancel_export=False,limit=120,cancel_check=False):
+    result=[];prompts=[];updates=[]
     def receive(msg):
+        if msg.get('stage') or msg.get('activity'):
+            updates.append((msg.get('stage') or msg.get('activity'),msg.get('units'),msg.get('total_units')))
+        if msg.get('activity') and w.active in ('plan','preflight') and not cancel_check:
+            assert w.form.transfer.isVisible() and w.form.transfer.bar.isVisible()
+        if msg.get('phase')=='exporting':
+            assert w.export.transfer.isVisible()
         if msg.get('phase')=='exporting':
             print('Export stage',msg['stage'],msg.get('rows'),flush=True)
         if msg.get('phase')=='exporting' and cancel_export and w.export.start_button.isEnabled():
@@ -75,6 +81,10 @@ def action(w,which,expect,allow=False,pause=False,*,selector=None,cancel_export=
     w.channel.ended.connect(finish)
     timer=QTimer(w);timer.setInterval(30);timer.timeout.connect(answer);timer.start()
     which.click()
+    assert not w.version_button.isEnabled()
+    if cancel_check:
+        assert w.form.cancel_check.isVisible() and w.form.cancel_check.isEnabled()
+        w.form.cancel_check.click()
     until(lambda:bool(result),limit=limit)
     timer.stop()
     w.channel.event.disconnect(receive)
@@ -82,7 +92,9 @@ def action(w,which,expect,allow=False,pause=False,*,selector=None,cancel_export=
     final=result[-1]
     if final['phase']!=expect:raise AssertionError((expect,final))
     if allow and not prompts:raise AssertionError('Missing consent gate')
+    assert w.version_button.isEnabled()
     print('UI',expect,flush=True)
+    return updates
 
 def setup_profile(t):
     import shutil
@@ -94,6 +106,38 @@ def setup_profile(t):
         jar.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(project/'build'/'downloads'/row["file"],jar)
         verified(row)
+
+
+def driver_dependency_trial():
+    """Probe both incomplete and complete user selections in real workers."""
+    from gui import Channel
+    from catalog import PROFILES
+    from driver_store import inspect_local, recommendation
+    import hashlib
+    rows=recommendation('informix')
+    files=[]
+    for row in rows:
+        jar=project/'build/downloads'/row['file']
+        assert jar.resolve(strict=True)==jar and hashlib.sha256(jar.read_bytes()).hexdigest()==row['sha256']
+        files.append(str(jar))
+    assert len(files)==2
+    channel=Channel(app)
+    events=[]
+    channel.ended.connect(events.append)
+    for n in (1,2):
+        events.clear()
+        reviewed=inspect_local('informix',files[:n],PROFILES['informix'].driver)
+        channel.start(dict(action='probe',engine='informix',driver=reviewed))
+        work=Path(channel.driver_stage.path())
+        assert work.is_dir()
+        until(lambda:bool(events))
+        msg,=events
+        assert not work.exists() and channel.driver_stage is None
+        if n==1:
+            assert msg['phase']=='error' and 'BSON' in msg['reason']
+        else:
+            assert msg['phase']=='probed' and msg['available']
+    print('PASS Informix dependency and local JAR cleanup on failure and success')
 
 
 def run(t):
@@ -147,15 +191,38 @@ def run(t):
     w.drivers.begin(['sqlite','h2'])
     until(lambda:not w.drivers.active)
     assert not w.drivers.fail and w.drivers.ticks==2
+    driver_dependency_trial()
     w.nav[0].click()
     f.dbtype.setCurrentIndex(f.dbtype.findData('sqlite'))
     f.drop.set_file(str(user_sql))
     f.sqlite_path.setText(str(db))
     f.remember.setChecked(True)
     assert f.values()['database']==str(db)
-    action(w,f.drop.inspect,'planned')
+    action(w,f.drop.inspect,'cancelled',cancel_check=True)
+    assert not jobs() and db.stat().st_size==0
+    events=action(w,f.drop.inspect,'planned')
+    assert any(stage=='scan' and a==b and a for stage,a,b in events),events
+    assert f.drop.details.isVisible() and len(f.drop.entries)==2
+    from transfer_ui import Review
+    review=Review(w,f.drop.entries,f.drop.total)
+    review.show();app.processEvents()
+    model=review.model
+    assert review.mode.width()>=review.mode.fontMetrics().horizontalAdvance('全部操作')+52
+    assert model.rowCount()==2 and model.shown[0][1]==7000 and '7,002' in review.summary.text()
+    review.table.sortByColumn(1,Qt.SortOrder.AscendingOrder)
+    assert model.shown[0][1]==2 and review.mode.count()==2
+    review.mode.setCurrentIndex(1)
+    review.find.setText('PROFILE_a')
+    until(lambda:model.rowCount()==1)
+    assert model.shown[0][0]=='profile_a' and '7,000' in review.summary.text()
+    review.find.setText('not-present')
+    until(lambda:not model.rowCount())
+    review.reject();review.deleteLater()
     action(w,f.probe,'connected')
-    action(w,f.secondary,'checked')
+    action(w,f.secondary,'cancelled',cancel_check=True)
+    assert not jobs()
+    events=action(w,f.secondary,'checked')
+    assert any(stage=='objects' and a==b==2 for stage,a,b in events),events
     assert '7,002' in f.drop.subtitle.raw
     action(w,f.primary,'cancelled')
     with contextlib.closing(sqlite3.connect(db)) as dbconn:
@@ -183,6 +250,56 @@ def run(t):
     assert not w.form.job
     w.close()
     print('PASS 28 forms, driver filters, offline probe, no-write cancellation, safe stop, restart, resume, verified contents')
+
+def preview_trial(t):
+    """A warm check still rehashes every byte and re-reads the target catalog."""
+    setup_profile(t)
+    path=t/'review.sql'
+    dst=t/'review.db'
+    dst.touch()
+    with path.open('w',encoding='utf8',newline='\n') as f:
+        f.write('CREATE TABLE test_preview (id INTEGER PRIMARY KEY, sample VARCHAR(160));\n')
+        for n in range(85000):
+            f.write("INSERT INTO test_preview VALUES ("+str(n)+",'"+'z'*90+"');\n")
+    assert path.stat().st_size>8*1024**2
+    w=launch()
+    form=w.form
+    form.dbtype.setCurrentIndex(form.dbtype.findData('sqlite'))
+    form.drop.set_file(str(path))
+    form.sqlite_path.setText(str(dst))
+    before=time.monotonic()
+    cold=action(w,form.drop.inspect,'planned')
+    middle=time.monotonic()
+    assert any(s=='index_save' for s,_,_ in cold),cold[-5:]
+    folder=Path(w.channel.review_stage.path())
+    sealed=folder/'index.bin'
+    assert sealed.is_file() and b'test_preview' not in sealed.read_bytes()
+    warm=action(w,form.drop.inspect,'planned')
+    finish=time.monotonic()
+    assert 'scan' not in [s for s,_,_ in warm]
+    assert {'index_hit','fingerprint'}<={s for s,_,_ in warm}
+    follow=action(w,form.secondary,'checked')
+    assert {'index_hit','objects'}<={s for s,_,_ in follow}
+    assert not jobs()
+    # Same path, mtime and file size do not constitute an identity.
+    original=path.stat()
+    with path.open('r+b') as f:
+        pos=f.read(256).index(b'z'*30)
+        f.seek(pos)
+        f.write(b'k')
+    os.utime(path,ns=(original.st_atime_ns,original.st_mtime_ns))
+    changed=action(w,form.secondary,'checked')
+    assert 'scan' in [s for s,_,_ in changed] and not any(s=='index_hit' for s,_,_ in changed)
+    final=action(w,form.primary,'verified',True)
+    assert any(s=='index_hit' for s,_,_ in final)
+    with contextlib.closing(sqlite3.connect(dst)) as db:
+        assert db.execute('SELECT COUNT(*) FROM test_preview').fetchone()==(85000,)
+        assert db.execute('SELECT sample FROM test_preview WHERE id=0').fetchone()==('k'+'z'*89,)
+    w.close()
+    assert not folder.exists()
+    print('PASS sealed per-window index, recheck and same-size modification',
+          'cold/warm seconds',round(middle-before,3),round(finish-middle,3),flush=True)
+
 
 def run_network(t,kind):
     sys.path.insert(0,str(project/'tests'))
@@ -258,6 +375,7 @@ def run_network(t,kind):
 if __name__=='__main__':
     try:
         with tempfile.TemporaryDirectory(dir=project/'build',prefix='ui-test-') as tmp:run(Path(tmp))
+        with tempfile.TemporaryDirectory(dir=project/'build',prefix='ui-review-') as tmp:preview_trial(Path(tmp))
         if '--tcp' in sys.argv:
             for engine in ('h2','derby'):
                 with tempfile.TemporaryDirectory(dir=project/'build',prefix='ui-test-') as tmp:run_network(Path(tmp),engine)

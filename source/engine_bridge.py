@@ -1,8 +1,10 @@
 """A single short-lived, private worker per request. Its stdin is never a command shell."""
 from contextlib import closing,redirect_stdout
 from pathlib import Path
+import errno, sqlite3
 import json, os, re, sys, time, threading
 from runtime import ALIAS, BASE
+from stage_progress import observe, Cancelled as CheckCancelled
 from backups import classify, prepare
 from driver_store import install, use_local
 from dump import Stop, require
@@ -10,6 +12,7 @@ from catalog import PROFILES,route
 from restore import options,main,VALIDATED
 from connections import JDBC, SQLite, endpoint, probe
 from ob import DB
+from write_budget import connection_lost
 from privacy import SETTINGS, alias_path, read_profile, atomic, seal, unseal, history, receipt
 from job import Journal
 import local_worker as engine
@@ -17,14 +20,20 @@ import local_worker as engine
 RUNNABLE=[key for key in PROFILES if route(key) in ('ob-fast','jdbc','sqlite3')]
 TLS_ENGINES={'mysql','mariadb','tdsql','postgresql','sqlserver'}
 ACTIONS={'plan','connect','preflight','restore','verify','resume'}
-KEYS={'tables','views','rows','kept','indexes','objects','bytes','write_rows','attempted_rows','written',
-      'elapsed','rows_per_second','data_only_eta_seconds','expected','ordinal','table_index'}
+KEYS={'restore_seconds','verify_seconds','tables','views','rows','kept','indexes','objects','bytes','write_rows','attempted_rows','written',
+      'checked_tables','memstore_pct','writer_limit','index_active','elapsed','rows_per_second','data_only_eta_seconds','expected','ordinal','table_index'}
 STAGES={'verified','checked','cancelled','failed','paused','planned','connected','probed','listed','exported'}
 TRANSLATIONS=[
     ('an existing table or view','目标已有同名表或视图。请检查目标并设置要保留的表。'),
     ('same target','当前连接有冲突。请停止其他写入并重新预检。'),
+    ('uncertain staging','暂存表的提交或发布状态不明确。请保留暂存表并核对目标，避免重复写入。'),
+    ('staging','暂存表或检查点已变化，请保留现场，检查目标和原备份。'),
+    ('staged','暂存数据核对未通过。请检查原备份和暂存表。'),
+    ('checkpoint sequence','断点顺序异常，请保留原任务目录并检查目标。'),
+    ('truncated checkpoint','断点不完整，已停止自动重放。请先检查目标数据。'),
+    ('cannot classify another target session','有其他会话持续活动，暂时无法确认是否只读。请核对目标库后从任务记录继续。'),
+    ('another target session','发现其他写入、锁定读取或无法确认的操作。请核对目标库后从任务记录继续。'),
     ('active','目标库仍有正在使用的会话，请核实是否有并发写入。'),
-    ('another target session','目标库仍有活动会话，请先核对其他写入。'),
     ('missing, protected or conflicting','目标对象缺失、被保护或同名冲突，请核对保留和重建范围。'),
     ('invalid username','用户名格式不正确，请核对是否包含空格或不支持的字符。'),
     ('use a business','请使用业务库，不允许写入系统库。'),
@@ -47,13 +56,18 @@ TRANSLATIONS=[
 ]
 
 
-def short_error(exc):
+def short_error(exc, *, engine_key=None):
     if isinstance(exc,Stop):
         message=str(exc)[:280]
         if re.search('[一-龥]',message):return message
         for part,hint in TRANSLATIONS:
             if part in message.lower():return hint+'\n'+message
         return '已安全停止，请检查备份、目标和选项。\n'+message
+    if connection_lost(exc):
+        return '与数据库的连接已中断。请检查网络、数据库进程和资源余量。若正在还原，请先核对最后一次提交，再从任务记录继续。'
+    if (isinstance(exc,OSError) and exc.errno==errno.ENOSPC) or (
+            isinstance(exc,sqlite3.Error) and getattr(exc,'sqlite_errorcode',None)==sqlite3.SQLITE_FULL):
+        return '本机写入空间不足。请检查目标目录、临时目录和数据库文件的可用空间，保留原备份与任务记录。'
     if isinstance(exc,(PermissionError,OSError)):
         return '无法访问文件或建立连接，请核对本机权限、文件路径和目标网络。'
     if isinstance(exc,(ImportError,ModuleNotFoundError)):
@@ -68,9 +82,27 @@ def short_error(exc):
         if hasattr(exc,'getSQLState'):state=str(exc.getSQLState())
         if hasattr(exc,'getErrorCode'):code=int(exc.getErrorCode())
     except Exception:pass
+    # A vendor code can mean something else on another engine. Use only
+    # structured identifiers. Driver text may include SQL, labels or a URL.
+    if engine_key=='oracle' and code in (1652,1653,1654):
+        return (f'ORA-{code:05d} · 数据库无法扩展表空间中的对象。'
+                '请核对表空间余量、数据文件上限和服务器磁盘。处理后先核对任务的提交状态。')
+    if engine_key=='oracle' and code==1536:
+        return 'ORA-01536 · 当前账号的表空间配额已用尽。请核对该账号的配额和任务的提交状态。'
+    if state=='42501':
+        return 'SQLState 42501 · 当前账号没有执行该操作的权限。请核对目标模式、对象归属和读写权限。'
+    if engine_key=='informix' and state=='IX000':
+        if code==-23197:
+            return 'Informix -23197 · 数据库区域设置与连接不匹配。请核对目标库的 DB_LOCALE 和字符集。'
+        if code==-245:
+            return 'Informix -245 · 按索引读取失败。请核对并发锁、索引状态和服务器的 ISAM 错误码，再检查已提交的对象。'
+    if state=='53100':
+        return 'SQLState 53100 · 数据库服务器报告磁盘空间不足。请检查数据卷、临时空间与容量限制，再核对任务的提交状态。'
     if code in (1045,1017,18456) or (state and state.startswith("28")):
         return '身份验证失败。请核对业务用户、租户和密码，不要反复尝试。'
-    if code in (2002,2003,2005,2013,12541) or (state and state.startswith("08")):
+    if state in ('08003','08006','08007','08S01'):
+        return '数据库会话已中断。请检查网络和数据库进程，并核实未完成任务的提交状态。'
+    if code in (2002,2003,2005,12541) or (state and state.startswith("08")):
         return '无法连接目标。请检查主机、端口、网络和证书。'
     if code in (1049,1044):return '未找到目标数据库或当前账号没有访问权限。'
     info=[]
@@ -133,6 +165,11 @@ def validate_form(v,action):
 
 def describe(v):
     fields=['plan',v['backup'],'--engine',v['engine']]
+    # OceanBase qualifies view definitions for the target during parsing.
+    target=v.get('database') or ''
+    if (v['engine']=='oceanbase-mysql' and re.fullmatch(r'[\w$-]{1,64}',target)
+            and target.lower() not in {'sys','mysql','information_schema','oceanbase','performance_schema'}):
+        fields+=['--database',target]
     for k in ('source_db','keep_before'):
         if v.get(k):fields+=['--'+k.replace('_','-'),v[k]]
     for k in ('keep','replace'):
@@ -142,7 +179,9 @@ def describe(v):
     events=engine.Events(ALIAS)
     with redirect_stdout(events):
         events.status("planning")
-        digest=main(fields)
+        digest=main(fields,private=True)
+    from stage_progress import set_phase
+    set_phase("planned")
     engine.send(phase="planned",sha256=digest,**events.counts)
 
 
@@ -160,7 +199,7 @@ def connect(v,secret):
     if a.engine=='sqlite':db=SQLite(a)
     else:
         endpoint(a)
-        db=DB(a,secret) if a.engine=='oceanbase-mysql' else JDBC(a,secret)
+        db=DB(a,secret) if a.engine=='oceanbase-mysql' else JDBC(a,secret,short_task=True)
     with closing(db):pass
     engine.send(phase='connected')
 
@@ -169,7 +208,49 @@ class Paused(Exception):
     pass
 
 
+def _session_index(control):
+    # Only accept the fixed file in this worker's parent-owned temporary
+    # directory. Never take a destination path from a backup or a profile.
+    import tempfile
+    if not isinstance(control,str):
+        return None
+    try:
+        temp=Path(tempfile.gettempdir()).resolve(strict=True)
+        if (temp==Path(control).resolve(strict=True) and re.fullmatch(r'check-[A-Za-z0-9]{6,12}',temp.name)
+                and re.fullmatch(r'DBTurbo-review-[A-Za-z0-9]{6,12}',temp.parent.name)):
+            return temp.parent/'index.bin'
+    except (OSError,RuntimeError,ValueError):
+        pass
+    return None
+
+
 def process(payload):
+    action=payload.get('action')
+    if action not in ('plan','preflight','restore','resume','verify'):
+        return _process(payload)
+    # One parent-owned temporary folder per read-only check. Polling the flag
+    # keeps the confirmation nonce and the pause command on an untouched pipe.
+    control=payload.get('control')
+    def cancelled():
+        return bool(control) and (Path(control)/'cancel-check').is_file()
+    def progress(phase,stage,value,total):
+        engine.send(phase=phase,activity=stage,units=value,total_units=total)
+    def preview(batch):
+        engine.send(phase="preview",entries=batch)
+    try:
+        with observe(progress,cancelled,preview if payload.get("preview") is True else None) as observer:
+            if payload.get('reuse_index') is True and action in ('plan','preflight','restore'):
+                observer.review_index=_session_index(control)
+                observer.save_index=action!='restore'
+            if action=='verify':
+                observer.phase="verify"
+            return _process(payload)
+    except CheckCancelled:
+        receipt(ALIAS,'cancelled',{})
+        engine.send(phase='cancelled')
+
+
+def _process(payload):
     action=payload.get('action')
     if action in ('probe','install'):
         key=payload['engine']
@@ -208,7 +289,7 @@ def process(payload):
             nonlocal watching
             # The JVM may inspect standard handles during startup on Windows.
             # Start the pipe reader only once the connection is established.
-            if not watching and msg.get('stage')=='reading':
+            if action=='export' and not watching and msg.get('stage') in ('catalog','ddl','reading'):
                 threading.Thread(target=cancel_reader,daemon=True).start()
                 watching=True
             engine.send(**msg)
@@ -216,6 +297,8 @@ def process(payload):
                               listing=action=='tables')
     if action=='connect':return connect(v,secret)
     requested=threading.Event()
+    flag=Path(payload['control'])/'pause' if payload.get('control') else None
+    next_poll=0.0
     def watch():
         try:
             if os.read(0,64).strip()==b'pause':requested.set()
@@ -232,9 +315,14 @@ def process(payload):
     engine.send=emit
     base_update=Journal.update
     def update(journal,key,part,phase,**params):
+        nonlocal next_poll
         base_update(journal,key,part,phase,**params)
-        if requested.is_set() and (phase in ('done','loaded') or (phase=='loading' and 'batch' in part)):
-            raise Paused()
+        if phase in ('done','loaded','stage_ready') or (phase=='loading' and 'batch' in part):
+            if flag is not None and time.monotonic()>=next_poll:
+                next_poll=time.monotonic()+0.03
+                if flag.is_file():requested.set()
+            if requested.is_set():
+                raise Paused()
     Journal.update=update
     def mark(state):
         if not v.get('job') or not re.fullmatch('[a-f0-9]{24}',v['job']):return
@@ -261,13 +349,16 @@ def process(payload):
 
 
 def worker():
+    engine_key=None
     try:
         text=sys.stdin.readline(512*1024)
         if not text.endswith('\n'):raise Stop("未收到完整的本机请求。")
         payload=json.loads(text)
+        if isinstance(payload,dict) and isinstance(payload.get('values'),dict):
+            engine_key=payload['values'].get('engine')
         del text
         process(payload)
         return 0
     except BaseException as exc:
-        engine.send(phase='error',reason=short_error(exc))
+        engine.send(phase='error',reason=short_error(exc,engine_key=engine_key))
         return 2

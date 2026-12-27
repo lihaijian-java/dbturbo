@@ -2,7 +2,7 @@
 from datetime import datetime
 import json,os
 from pathlib import Path
-from PySide6.QtCore import QObject,QProcess,QTimer,Qt,QSize,Signal
+from PySide6.QtCore import QDir,QObject,QProcess,QProcessEnvironment,QTemporaryDir,QTimer,Qt,QSize,Signal
 from PySide6.QtGui import QIcon,QFont,QCloseEvent,QKeySequence,QShortcut
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QStackedWidget,QDialog,QCheckBox,QSizePolicy)
 from ui_parts import (LEFT,TOP,RIGHT,CENTER,VC,HAND,FIT,GROW,box,frame,symbol,button,label,rule,
@@ -11,9 +11,11 @@ from art import SEA,SECOND,MINT,icon,picture,BRAND
 from form import RestoreForm,Confirmation,NAMES
 from pages import History,Help,Live
 from export_ui import ExportForm
-from exporter import file_path
+from exporter import file_path,checked_catalog,MAX_SELECTION
+from dump import Stop
 from driver_ui import Drivers
 from engine_bridge import validate_form,short_error,STAGES
+from transfer_ui import ACTION
 from privacy import read_profile
 import runtime
 
@@ -32,10 +34,63 @@ class Channel(QObject):
     def __init__(self,parent):
         super().__init__(parent)
         self.proc=None
+        self.driver_stage=None
+        self.review_stage=None
+        self.review_key=None
+
+    def clear_review_cache(self):
+        if self.review_stage is not None and self.proc is None:
+            self.review_stage.remove()
+            self.review_stage=None
+            self.review_key=None
+
+    def work_directory(self,request):
+        action=request.get('action')
+        if action in ('plan','preflight','restore'):
+            values=request['values']
+            kind=values['engine']
+            key=(values.get('backup'),kind,values.get('source_db'),bool(values.get('data_only')),
+                 values.get('database') if kind=='oceanbase-mysql' else None)
+            if self.review_key!=key:
+                self.clear_review_cache()
+            if self.review_stage is None and action!='restore':
+                folder=QTemporaryDir(QDir.tempPath()+'/DBTurbo-review-XXXXXXXX')
+                if folder.isValid():
+                    self.review_stage=folder
+                    self.review_key=key
+            if self.review_stage is not None:
+                folder=QTemporaryDir(self.review_stage.path()+'/check-XXXXXXXX')
+                if folder.isValid():
+                    request['reuse_index']=True
+                    return folder
+        return QTemporaryDir()
+
     def start(self,request):
         if self.proc is not None:raise RuntimeError('已有任务正在进行。')
         self.last={}
+        self.preview=[]
+        self.catalog=[]
+        self.cancelling=False
         child=QProcess(self)
+        check=request.get('action') in ('plan','preflight','restore','resume')
+        if request.get('driver') or check:
+            # The JVM may retain open JAR handles until the worker exits.
+            # The parent owns the copies and removes them after process exit.
+            stage=self.work_directory(request)
+            if not stage.isValid():
+                request.pop('password',None)
+                child.deleteLater()
+                QTimer.singleShot(0,lambda:self.ended.emit(
+                    {'phase':'error','reason':'无法创建任务目录，请检查临时目录权限与磁盘空间。'}))
+                return
+            self.driver_stage=stage
+            if check:
+                request['control']=stage.path()
+                request['preview']=True
+            env=QProcessEnvironment.systemEnvironment()
+            for name in ('TMP','TEMP','TMPDIR'):
+                env.insert(name,stage.path())
+            child.setProcessEnvironment(env)
         self.proc=child
         cmd=runtime.command('--worker')
         child.setProgram(cmd[0]);child.setArguments(cmd[1:])
@@ -47,8 +102,25 @@ class Channel(QObject):
         child.start()
         child.write((json.dumps(request,ensure_ascii=True)+'\n').encode('ascii'))
         request.pop('password',None)
+    def cancel_check(self):
+        if self.proc is None or self.driver_stage is None:return False
+        try:
+            (Path(self.driver_stage.path())/'cancel-check').touch()
+        except OSError:
+            return False
+        self.cancelling=True
+        return True
+
+
     def send(self,word):
         if self.proc is not None:
+            # A pause may arrive during the confirmation hand-off. Persist it
+            # until child exit as well as signalling the pipe for low latency.
+            if word=='pause' and self.driver_stage is not None:
+                try:
+                    (Path(self.driver_stage.path())/'pause').touch(exist_ok=False)
+                except OSError:
+                    pass
             self.proc.write((word+'\n').encode('ascii'))
     def read(self):
         child=self.proc
@@ -58,6 +130,27 @@ class Channel(QObject):
             try:
                 msg=json.loads(line)
                 if not isinstance(msg,dict) or 'phase' not in msg:continue
+                if msg['phase']=='catalog_chunk':
+                    names=msg.get('names')
+                    if (msg.get('offset')==len(self.catalog) and type(names) is list and 0<len(names)<=128
+                            and len(self.catalog)+len(names)<=MAX_SELECTION
+                            and all(type(n) is str and 0<len(n)<=256 for n in names)):
+                        self.catalog.extend(names)
+                    continue
+                if msg['phase']=='listed':
+                    try:
+                        msg={'phase':'listed','names':checked_catalog(self.catalog,msg)}
+                    except Stop as exc:
+                        msg={'phase':'error','reason':str(exc)}
+                    self.catalog=[]
+                if msg['phase']=='preview':
+                    rows=msg.get('entries',[])
+                    if (isinstance(rows,list) and len(rows)<=128 and len(self.preview)+len(rows)<=50000
+                            and all(type(row)==list and len(row)==3 and type(row[0])==str and len(row[0])<=256
+                                    and type(row[1])==int and row[1]>=0 and type(row[2])==str and row[2] in ACTION
+                                    for row in rows)):
+                        self.preview.extend(rows)
+                    continue
                 if msg['phase'] not in STAGES | {'confirm','preflight','planning','restore','resume','verify','error','exporting'}:continue
             except (ValueError,UnicodeError):continue
             self.last=msg
@@ -70,6 +163,9 @@ class Channel(QObject):
         msg=self.last
         old,self.proc=self.proc,None
         old.deleteLater()
+        if self.driver_stage is not None:
+            self.driver_stage.remove()
+            self.driver_stage=None
         if msg.get('phase')!='error' and (rc or msg.get('phase') not in STAGES):
             msg={'phase':'error','reason':'工作进程未能完成。请检查本机运行环境和磁盘空间，保留已有断点。'}
         self.ended.emit(msg)
@@ -81,8 +177,9 @@ class Window(QMainWindow):
         self.setWindowTitle(runtime.WINDOW_TITLE)
         self.setWindowIcon(QIcon(str(runtime.BASE/'assets/app.png')))
         geo=QApplication.primaryScreen().availableGeometry()
-        self.setMinimumSize(min(860,max(740,geo.width()-32)),min(500,max(390,geo.height()-62)))
-        self.resize(min(1170,geo.width()-40),min(766,geo.height()-62))
+        # Size the client area in Qt logical pixels, including high-DPI desktops.
+        self.setMinimumSize(max(1,min(860,geo.width()-32)),max(1,min(500,geo.height()-62)))
+        self.resize(max(1,min(1170,geo.width()-40)),max(1,min(766,geo.height()-62)))
         self.move(geo.center()-self.rect().center())
         self.active=None
         self.running=False
@@ -104,18 +201,22 @@ class Window(QMainWindow):
         rail=box(self.side,m=(14,27,14,23))
         name=box(h=True,m=(9,0,2,0),s=10)
         logo=label();logo.setPixmap(picture(BRAND,41));logo.setFixedSize(41,41)
+        self.logo=logo
+        self.brand_row=name
         name.addWidget(logo)
         brand=box(s=1)
         brand.addWidget(label(runtime.PRODUCT,'logo'))
         brand.addWidget(label(runtime.LOCAL_NAME,'subLogo'))
         name.addLayout(brand,1);rail.addLayout(name)
-        rail.addSpacing(35)
+        self.brand_gap=QWidget();self.brand_gap.setFixedHeight(35)
+        rail.addWidget(self.brand_gap)
         self.nav=[]
         for i,(text,pic) in enumerate([('新建还原','new'),('任务记录','past'),('驱动中心','chip'),('使用帮助','help')]):
             if i==2:
-                rail.addSpacing(12)
-                divider=rule();divider.setStyleSheet('background:#315053;');rail.addWidget(divider)
-                rail.addSpacing(18)
+                self.divider_row=QWidget()
+                lines=box(self.divider_row,m=(0,12,0,18))
+                divider=rule();divider.setStyleSheet('background:#315053;');lines.addWidget(divider)
+                rail.addWidget(self.divider_row)
             b=button('   '+text,'nav',pic)
             b.setAccessibleName(text)
             b.setCheckable(True)
@@ -130,10 +231,16 @@ class Window(QMainWindow):
                 self.export_btn.setSizePolicy(GROW,FIT)
                 rail.addWidget(self.export_btn);rail.addSpacing(6)
         rail.addStretch(1)
-        local=box(h=True,m=(11,0,0,1),s=7)
-        local.addWidget(symbol('laptop','#8EC2B9',16))
-        local.addWidget(label('桌面版  '+runtime.app_version(),'navCap'),1)
-        rail.addLayout(local)
+        self.version_panel=QWidget()
+        local=box(self.version_panel,h=True,m=(11,0,0,1),s=7)
+        self.version_button=button('','version',slot=self.check_updates)
+        self.version_button.setAccessibleName('检查更新')
+        self.version_button.setToolTip('DBTurbo '+runtime.app_version()+' · 从 GitHub 检查更新')
+        self.version_button.setSizePolicy(GROW,FIT)
+        local.addWidget(self.version_button,1)
+        self.update_dialog=None
+        rail.addWidget(self.version_panel)
+        self.rail_mode=None
         right=box()
         root.addLayout(right,1)
         head,hl=frame('header',True,(33,23,33,19),12)
@@ -143,6 +250,10 @@ class Window(QMainWindow):
         self.subtitle=label('','muted',True)
         titles.addWidget(self.title);titles.addWidget(self.subtitle)
         hl.addLayout(titles,1)
+        self.update_notice=button('新版待安装','soft','refresh',self.check_updates)
+        self.update_notice.setAccessibleName('查看已验证的更新')
+        self.update_notice.hide()
+        hl.addWidget(self.update_notice,0,VC)
         hl.addWidget(symbol('shield',SEA,18),0,VC)
         privacy=label('本机处理','chip')
         privacy.setToolTip('备份在本机解析。仅按你的操作连接数据库，不上传备份或连接信息。')
@@ -155,6 +266,10 @@ class Window(QMainWindow):
         self.history=History()
         self.drivers=Drivers()
         self.help=Help()
+        self.help.check_updates.connect(self.check_updates)
+        from updates import DailyUpdates
+        self.updates=DailyUpdates(self)
+        self.updates.changed.connect(self.update_hint)
         self.export=ExportForm()
         self.live=Live()
         self.export.request.connect(self.start_export)
@@ -175,6 +290,8 @@ class Window(QMainWindow):
         self.live.leaving.connect(self.return_to_form)
         self.live.records.connect(lambda:self.navigate(1))
         self.live.pause.connect(lambda:self.channel.send('pause'))
+        self.form.cancel_check.clicked.connect(self.cancel_check)
+        self.live.cancel_check.clicked.connect(self.cancel_check)
         QShortcut(QKeySequence.StandardKey.Open,self,activated=self.browse)
         QShortcut(QKeySequence.StandardKey.New,self,activated=self.new)
         QShortcut(QKeySequence('F1'),self,activated=lambda:self.navigate(3) if not self.running else None)
@@ -185,24 +302,53 @@ class Window(QMainWindow):
         except Exception:
             self.form.state('本机历史设置不可读取。请检查当前登录用户。','warning','error')
 
+    def fit_navigation(self):
+        slim=self.width()<810
+        short=self.height()<450
+        snug=self.height()<365
+        smallest=self.width()<665
+        narrow=self.width()<1090
+        mode=(smallest,slim,narrow,short,snug)
+        if self.rail_mode==mode:return
+        self.rail_mode=mode
+        width=112 if smallest else 120 if slim else 191 if narrow else 207
+        self.side.setFixedWidth(width)
+        outer=4 if smallest else 7 if slim else 14
+        self.side.layout().setContentsMargins(outer,10 if short else 27,outer,9 if short else 23)
+        self.brand_row.setContentsMargins(5 if slim else 9,0,2,0)
+        self.logo.setVisible(not slim)
+        self.brand_gap.setFixedHeight(8 if short else 35)
+        self.divider_row.layout().setContentsMargins(0,3 if short else 12,0,6 if short else 18)
+        self.version_panel.setVisible(not snug)
+        self.version_panel.layout().setContentsMargins(0,0,0,1)
+
+        for item in [*self.nav,self.export_btn]:
+            item.setText((' ' if slim else '   ')+item.accessibleName())
+            item.setStyleSheet(('padding:0 6px; font-size:14px;' if slim else '')+
+                               ('min-height:34px;' if snug else 'min-height:39px;' if short else ''))
+
     def resizeEvent(self,event):
         super().resizeEvent(event)
         if not hasattr(self,'live'):return
         narrow=self.width()<1090
         tiny=self.width()<900
         compact=self.height()<740
-        self.side.setFixedWidth(191 if narrow else 207)
+        self.fit_navigation()
+        self.update_hint()
+        slim=self.width()<810
         self.header.layout().setContentsMargins(28 if narrow else 33,14 if compact else 23,30,12 if compact else 19)
-        pad=14 if tiny else 24 if narrow else 32
+        pad=8 if slim else 14 if tiny else 24 if narrow else 32
         for page in (self.form,self.export):
             page.area.widget().layout().setContentsMargins(pad,0,pad,12 if compact else 22)
             page.area.widget().layout().setSpacing(10 if compact else 15)
-            page.drop.layout().setContentsMargins(20,10 if compact else 17,20,10 if compact else 17)
+            page.drop.layout().setContentsMargins(10 if slim else 20,10 if compact else 17,10 if slim else 20,10 if compact else 17)
+            page.connection_bar.setSpacing(4 if slim else 9)
+            page.connection_icon.setVisible(self.width()>=665)
             page.card.layout().setSpacing(9 if compact else 13)
             page.grid.setVerticalSpacing(10 if compact else 15)
             page.grid.setHorizontalSpacing(10 if tiny else 16)
             page.address_row.setSpacing(10 if tiny else 16)
-            page.card.layout().setContentsMargins(15 if tiny else 22,12 if compact else 15,15 if tiny else 22,12 if compact else 17)
+            page.card.layout().setContentsMargins(10 if slim else 15 if tiny else 22,12 if compact else 15,10 if slim else 15 if tiny else 22,12 if compact else 17)
             page.footer.layout().setContentsMargins(24 if narrow else 32,10 if compact else 15,24 if narrow else 32,10 if compact else 16)
 
     def browse(self):
@@ -242,10 +388,64 @@ class Window(QMainWindow):
     def return_to_form(self):
         self.navigate(0)
 
+    def update_hint(self):
+        status=self.updates
+        slim=self.width()<810
+        tip='DBTurbo '+runtime.app_version()+' · 从 GitHub 检查更新'
+        text='检查更新' if slim else 'v'+runtime.app_version()+'   检查更新'
+        color='#9ED4CA'
+        if status.worker:
+            info=status.progress
+            if info.get('phase')=='downloading':
+                percent=min(100,info.get('done',0)*100//max(1,info.get('size',0)))
+                text=f'下载 {percent}%' if slim else f'下载新版  {percent}%'
+            else:
+                text='验证更新' if info.get('phase')=='verifying' else '检查中…'
+            tip='后台检查和下载更新。点击查看进度或取消。'
+        elif status.ready:
+            v='v'+status.ready['version']
+            text='新版就绪' if slim or len(v)>10 else v+'   已就绪'
+            color='#D7F995'
+            tip=v+' 已下载并通过校验。点击查看安装选项。'
+        elif status.problem:
+            tip=status.problem+' 点击重新检查。'
+        self.version_button.setToolTip(tip)
+        self.version_button.setText(text)
+        self.version_button.setIcon(icon('refresh',color,15))
+        self.update_notice.setToolTip(tip)
+        self.update_notice.setVisible(bool(status.ready) and not self.running and not status.worker and self.width()>=940)
+        self.help.update_button.setText('查看新版' if status.ready else '检查更新')
+
+    def check_updates(self):
+        if self.running or self.update_dialog is not None:
+            return
+        from updates import UpdateDialog
+        self.form.reveal.setChecked(False)
+        self.export.reveal.setChecked(False)
+        dialog=self.update_dialog=UpdateDialog(self)
+        dialog.finished.connect(self.update_finished)
+        dialog.open()
+        self.updates.present(dialog)
+
+    def update_finished(self,result):
+        dialog=self.update_dialog
+        self.update_dialog=None
+        dialog.deleteLater()
+        if not dialog.committed:
+            self.updates.schedule()
+            return
+        self.channel.clear_review_cache()
+        self.form.clear_secret()
+        self.export.clear_secret()
+        QApplication.quit()
+
     def set_busy(self,active):
         self.running=active
+        self.updates.busy(active)
         for b in self.nav:b.setEnabled(not active)
         self.export_btn.setEnabled(not active)
+        self.version_button.setEnabled(not active)
+        self.help.update_button.setEnabled(not active)
         self.export.busy(active)
         self.form.busy(active)
 
@@ -267,9 +467,22 @@ class Window(QMainWindow):
         self.active='probe'
         self.set_busy(True)
         if self.pages.currentIndex() in (0,5):
+            self.pages.currentWidget().transfer.start('install' if request['action']=='install' else 'driver')
             self.pages.currentWidget().state('正在下载并检查驱动…' if request['action']=='install' else '正在检查驱动…','muted','timer')
         self.channel.start(request)
         self.timeout.start(240000 if request['action']=='install' else 45000)
+
+    def cancel_check(self):
+        if not self.running or self.active not in ('plan','preflight','restore','resume'):return
+        if self.confirm_dialog is not None:return
+        if not self.channel.cancel_check():return
+        self.form.cancel_check.setEnabled(False)
+        self.live.cancel_check.setEnabled(False)
+        detail='正在取消，将在当前读取或数据库调用返回后清理临时文件。'
+        if self.active in ('plan','preflight'):
+            self.form.state(detail)
+        else:
+            self.live.detail.setText(detail)
 
     def stop_readonly(self):
         # Never kill a writing worker. Only interrupt idle connection/driver checks.
@@ -284,7 +497,7 @@ class Window(QMainWindow):
         self.form.state('已带入备份，请选择独立的目标库。')
 
     def start_export(self,action):
-        if self.running:return
+        if self.running or self.update_dialog is not None:return
         page=self.export
         values=page.values()
         settings=page.settings()
@@ -313,13 +526,14 @@ class Window(QMainWindow):
         if action=='export':
             page.begin()
         else:
+            page.transfer.start('connecting')
             page.state('正在读取表清单…' if action=='tables' else '正在连接源数据库…','muted','timer')
             self.timeout.start(90000)
         self.channel.start(dict(action=action,values=values,password=pwd,export=settings,
                                 driver=self.drivers.custom.get(page.key())))
 
     def start(self,action):
-        if self.running:return
+        if self.running or self.update_dialog is not None:return
         values=self.form.values()
         pwd='' if action=='plan' or self.form.key()=='sqlite' else self.form.inputs['password'].text()
         try:
@@ -349,6 +563,7 @@ class Window(QMainWindow):
             self.form.clear_secret()
         else:
             self.form.reveal.setChecked(False)
+            self.form.checking(action)
             self.form.state({'plan':'正在离线分析备份…','connect':'正在连接目标数据库…','preflight':'正在检查备份和目标库…'}[action],
                             'muted','timer')
         driver=self.drivers.custom.get(values['engine']) if action!='plan' else None
@@ -358,23 +573,40 @@ class Window(QMainWindow):
 
     def event_received(self,msg):
         phase=msg['phase']
+        if self.channel.cancelling:
+            if phase=='confirm':self.channel.send('cancel')
+            return
+        if msg.get('activity') and self.active in ('plan','preflight'):
+            self.form.transfer.update_stage(msg)
+        if self.active=='tables' and phase=='exporting':
+            self.export.transfer.update_stage(msg)
         if self.active=='export' and phase=='exporting':
             self.export.progress(msg)
         if self.active in ('restore','resume','verify') and phase not in STAGES|{'error'}:
             self.live.update_event(msg)
         if phase=='confirm':
-            dialog=Confirmation(self,self.context,msg,self.active)
+            dialog=Confirmation(self,self.context,msg,self.active,self.channel.preview)
             self.confirm_dialog=dialog
-            response=dialog.exec()==QDialog.DialogCode.Accepted
-            self.confirm_dialog=None
-            self.channel.send(msg['nonce'] if response and dialog.consent.isChecked() else 'cancel')
-            dialog.deleteLater()
+            # Do not run a nested event loop in a QProcess readyRead slot. It
+            # can delay the first restore event past a small table's commit.
+            def respond(result):
+                approved=(result==QDialog.DialogCode.Accepted and dialog.consent.isChecked())
+                self.confirm_dialog=None
+                if approved and self.running:
+                    self.live.update_event({'phase':self.active})
+                self.channel.send(msg['nonce'] if approved else 'cancel')
+                dialog.deleteLater()
+            dialog.finished.connect(respond)
+            dialog.open()
 
     def finished(self,msg):
         self.timeout.stop()
+        if self.confirm_dialog is not None:
+            self.confirm_dialog.reject()
         self.set_busy(False)
         action=self.active
         phase=msg['phase'];self.terminal=phase
+        entries,self.channel.preview=self.channel.preview,[]
         if action in ('source_connect','tables','export'):
             if phase=='error':
                 self.export.state('导出操作未完成。','warning','error')
@@ -404,12 +636,18 @@ class Window(QMainWindow):
         if phase=='error':
             self.form.state('请核对设置后重试。','warning','error')
             return notice(self,'操作未通过',msg.get('reason','请检查输入。'),True)
-        if phase=='connected':
+        if phase=='cancelled':
+            self.form.state('检查已取消，未写入目标库。')
+        elif phase=='connected':
             self.form.state('已连接，目标类型和会话已核对。','success','ok')
         elif phase in ('checked','planned'):
-            self.form.drop.counts(msg)
+            self.form.drop.counts(msg,entries)
             self.form.state('预检通过，尚未写入。' if phase=='checked' else '分析完成，未连接数据库。','success','ok')
     def closeEvent(self,e):
+        if self.update_dialog is not None:
+            e.ignore()
+            self.update_dialog.raise_()
+            return
         if self.running:
             e.ignore()
             if self.active=='export':
@@ -421,6 +659,8 @@ class Window(QMainWindow):
             return notice(self,'任务尚未结束','请等当前阶段完成。写入过程中可以选择安全暂停，在保存断点后退出。')
         self.form.clear_secret()
         self.export.clear_secret()
+        self.updates.shutdown()
+        self.channel.clear_review_cache()
         e.accept()
 
 
@@ -429,4 +669,6 @@ def run():
     install_styles(app)
     window=Window()
     window.show()
+    app.aboutToQuit.connect(window.updates.shutdown)
+    window.updates.start()
     return app.exec()

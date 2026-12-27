@@ -9,6 +9,7 @@ from connections import endpoint, probe
 from dump import Dump, Stop, ident, require, parsed_backup
 from job import Journal, emit, policy, run
 from ob import DB
+import stage_progress
 
 # Add an engine here only after an integration run against that engine.
 VALIDATED = {"oceanbase-mysql","sqlite","h2","derby","mysql","mariadb","tdsql","postgresql","opengauss","sqlserver","oracle","dm"}
@@ -112,8 +113,10 @@ def main(argv=None, *, secret=None, private=False, on_start=None, parsed_cache=N
          kept=sum(x=='keep' for x in actions.values()),
          replacements=[k for k,x in actions.items() if x=='replace'],
          largest=sorted([(t.name,t.rows) for t in d.tables.values()],key=lambda x:-x[1])[:8])
+    stage_progress.review(d,actions)
     if a.command=='plan':
         return d.digest
+    stage_progress.report("connect")
     db=DB(a,secret)
     try:
         if a.command=='preflight':

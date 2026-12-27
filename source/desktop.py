@@ -11,6 +11,18 @@ def main():
     if args==['--worker']:
         from engine_bridge import worker
         return worker()
+    if len(args)==2 and args[0]=='--update-check':
+        if args[1]!=runtime.app_version():
+            return 64
+        import tempfile
+        from diagnostics import application_smoke
+        from driver_store import manifest
+        # A staged update must create the window without using real profiles.
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ['LOCALAPPDATA']=folder
+            manifest()
+            application_smoke()
+        return 0
     if args==['--self-test']:
         from diagnostics import self_test
         return self_test()

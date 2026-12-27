@@ -14,9 +14,9 @@ MAGIC=b"SRK1"
 SETTINGS={"engine","host","port","database","schema","user","backup","source_db","ssl_ca","server",
           "keep_before","keep","replace","trial","tls","trusted_network","data_only","job","remember","local","parallel"}
 ACKS={"trial","trusted_network","local"}
-METRICS={"tables","views","rows","written","expected","kept","checked_kept","pending_count",
-         "write_rows","attempted_rows","rows_per_second","data_only_eta_seconds","ordinal","objects",
-         "elapsed","table_index","total","rows_s","bytes","ignored_controls","indexes","skipped_drops"}
+METRICS={"restore_seconds","verify_seconds","checked_tables","writer_limit","memstore_pct","tables","views","rows","written","expected","kept","checked_kept","pending_count",
+         "write_rows","main_write_rows","attempted_rows","rows_per_second","data_only_eta_seconds","ordinal","objects",
+         "index_active","elapsed","table_index","total","rows_s","bytes","ignored_controls","indexes","skipped_drops"}
 PHASES={"idle","planning","preflight","checked","confirm","cancelled","restore","resume","verify",
         "table","writing","committed","restored","verified","failed","stopped"}
 
@@ -71,13 +71,13 @@ def alias_path(alias):
     return base
 
 
-def atomic(path,raw):
+def atomic(path,raw,*,durable=True):
     path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
     tmp=path.with_suffix("."+secrets.token_hex(10)+".tmp")
     with tmp.open("xb") as f:
         f.write(raw)
         f.flush()
-        os.fsync(f.fileno())
+        if durable:os.fsync(f.fileno())
     os.replace(tmp,path)
 
 
@@ -130,7 +130,9 @@ def sanitize(phase,data):
 def receipt(alias,phase,data):
     record=sanitize(phase,data)
     record["updated"]=datetime.now().astimezone().isoformat(timespec="seconds")
-    atomic(alias_path(alias)/"progress.json",json.dumps(record).encode("ascii"))
+    # The UI receipt is replaceable telemetry. Durable job and data checkpoints
+    # still fsync before publication, even on slow disks.
+    atomic(alias_path(alias)/"progress.json",json.dumps(record).encode("ascii"),durable=False)
 
 
 def report(alias):

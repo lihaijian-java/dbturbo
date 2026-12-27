@@ -106,7 +106,7 @@ def exercise(key,args,secret,mem=None):
             db.execute("UPDATE mixed_data SET amount=1.120 WHERE id=1")
             db.commit()
             run("verify")
-            drop="DROP INDEX ix_label"
+            drop="DROP INDEX mixed_data.ix_label" if key=="xugu" else "DROP INDEX ix_label"
             if key in ("mysql","mariadb","tdsql","sqlserver"):
                 drop+=" ON mixed_data"
             db.execute(drop)
@@ -117,6 +117,90 @@ def exercise(key,args,secret,mem=None):
         refuse("verify")
         print("PASS",key,"resume_rows",N,"resume_seconds",round(elapsed,2),
               "checks=plan,preflight,rollback,resume,verify,keep,conflict,file-drift,index-drift,same-count-corruption",flush=True)
+        if key in ("gaussdb","db2"):
+            # First row in each full batch is null. Server-side batch modes
+            # must still bind and round-trip the subsequent typed values.
+            sql=base/"null_first.sql"
+            jobs=base/"null_first"
+            rows=["CREATE TABLE typed_rows (id INTEGER PRIMARY KEY, label VARCHAR(80), "
+                  "amount DECIMAL(18,3), day_col DATE, stamp_col TIMESTAMP);"]
+            for i in range(256):
+                day="2024-02-29 18:19:20" if key=="gaussdb" and i%2==1 else "2024-02-29"
+                values="NULL,NULL,NULL,NULL" if i%127==0 else (
+                    f"'中文;O''Brien {i}',-{i}.125,'{day}','2024-02-29 23:59:58.123'")
+                rows.append(f"INSERT INTO typed_rows VALUES ({i},{values});")
+            sql.write_text("\n".join(rows)+"\n",encoding="utf8")
+            run("preflight")
+            run("restore")
+            run("verify")
+            with closing(JDBC(a,secret)) as db:
+                assert int(db.scalar("SELECT COUNT(label) FROM typed_rows"))==253
+                assert db.scalar("SELECT label FROM typed_rows WHERE id=255")=="中文;O'Brien 255"
+                if key=="gaussdb":
+                    assert str(db.scalar("SELECT CAST(day_col AS TIMESTAMP) FROM typed_rows WHERE id=255")).startswith("2024-02-29 18:19:20")
+                assert int(db.scalar("SELECT COUNT(*) FROM typed_rows WHERE amount IS NULL "
+                                     "AND day_col IS NULL AND stamp_col IS NULL"))==3
+            print("PASS",key,"null-first batches, dates and decimal fractions",flush=True)
+            if key=="gaussdb":
+                from exporter import export_request
+                from runtime import BASE
+                exported=base/"temporal.sql"
+                events=[]
+                export_request(a,secret,dict(file=str(exported),tables=["typed_rows"]),BASE,
+                               lambda **event:events.append(event),lambda:False)
+                assert events[-1]["phase"]=="exported" and events[-1]["rows"]==256
+                data=exported.read_text(encoding="utf8")
+                # No overwrite. The synthetic values never contain the quoted table name.
+                assert '"typed_rows"' in data and "2024-02-29 18:19:20" in data and " AD'" not in data
+                sql=base/"temporal_echo.sql"
+                jobs=base/"temporal_echo_job"
+                sql.write_text(data.replace('"typed_rows"','"temporal_echo"'),encoding="utf8")
+                run("preflight")
+                run("restore")
+                run("verify")
+                with closing(JDBC(a,secret)) as db:
+                    assert int(db.scalar("SELECT COUNT(*) FROM typed_rows a JOIN temporal_echo b ON a.id=b.id "
+                                         "AND a.day_col=b.day_col AND a.stamp_col=b.stamp_col AND a.amount=b.amount "
+                                         "AND a.label=b.label"))==253
+                print("PASS",key,"DATEA export and timestamp read-back",flush=True)
+        if key=="xugu":
+            # On an isolated test server exercise a real multi-transaction load
+            # and stop immediately after one durable stage, before publication.
+            from xugu_stage import LIMIT
+            sql=base/"large.sql"
+            jobs=base/"staged"
+            total=2*LIMIT+17
+            sql.write_text("CREATE TABLE segment_data (id INTEGER PRIMARY KEY, amount INTEGER);\n"+
+                           "".join(f"INSERT INTO segment_data VALUES ({i},{i});\n" for i in range(total))+
+                           "CREATE INDEX segment_amount ON segment_data(amount);\n",encoding="utf8")
+            change=Journal.update
+            class ExpectedPause(Exception):
+                pass
+            def pause(j,k,s,phase,**params):
+                change(j,k,s,phase,**params)
+                if phase=="stage_ready" and s["rows"]==LIMIT:
+                    raise ExpectedPause()
+            run("preflight")
+            try:
+                with patch.object(Journal,"update",pause):
+                    run("restore")
+            except ExpectedPause:
+                pass
+            else:
+                raise AssertionError("No pause after first staging commit")
+            checkpoint=Journal(jobs).part("segment_data")
+            assert checkpoint["phase"]=="stage_ready" and checkpoint["rows"]==LIMIT
+            with closing(JDBC(a,secret)) as db:
+                names=db.names()
+                assert "segment_data" not in names and checkpoint["stage"].lower() in names
+            refuse("verify")
+            run("resume")
+            run("verify")
+            with closing(JDBC(a,secret)) as db:
+                names=db.names()
+                assert "segment_data" in names and checkpoint["stage"].lower() not in names
+                assert int(db.scalar("SELECT SUM(id) FROM segment_data"))==total*(total-1)//2
+            print("PASS xugu staged",total,"rows, unpublished pause, resume, indexes, sum",flush=True)
 
 
 def embedded(key):
@@ -130,3 +214,5 @@ def embedded(key):
     with closing(JDBC(a,password,memory=True)) as db:
         with patch.object(portable,"JDBC",return_value=db), patch.object(db,"close"):
             exercise(key,args,password,mem=db)
+        from bridge_trial import exercise_bridge
+        exercise_bridge(db)

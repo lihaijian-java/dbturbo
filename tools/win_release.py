@@ -2,7 +2,7 @@
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
-import hashlib, json, os, re, stat, struct, subprocess, zipfile
+import hashlib, json, os, re, stat, struct, subprocess, time, zipfile
 from stage import FLAVOR, packaged_files, ROOT,B,VERSION,digest,RELEASE
 from inspect_native import inspect_win
 
@@ -21,13 +21,15 @@ def block(name,content=b'',kids=(),kind=1):
     return struct.pack('<H',len(data))+data[2:]
 
 
-def version_resource():
+def version_resource(update=False):
     v=[int(x) for x in VERSION.split('.')]+[0]
     vhi=v[0]*65536+v[1];vlo=v[2]*65536+v[3]
     info=struct.pack('<13I',0xFEEF04BD,0x10000,vhi,vlo,vhi,vlo,0x3f,0,0x40004,1,0,0,0)
     values={'ProductName':'DBTurbo','FileDescription':'DBTurbo · 数据库快传助手',
             'InternalName':'DBTurbo','OriginalFilename':APP,
             'FileVersion':VERSION+'.0','ProductVersion':VERSION}
+    if update:
+        values.update(FileDescription='DBTurbo · 版本管理',InternalName='DBTurbo.Releases',OriginalFilename='updater.exe')
     texts=block('StringFileInfo',kids=[block('080404B0',kids=[block(k,utf16(v)) for k,v in values.items()])])
     lang=block('VarFileInfo',kids=[block('Translation',struct.pack('<HH',0x0804,1200),kind=0)])
     return block('VS_VERSION_INFO',info,[texts,lang],kind=0)
@@ -50,7 +52,27 @@ MANIFEST=f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </windowsSettings></application></assembly>""".encode("utf-8")
 
 
-def resource(path):
+def resource(path,update=False):
+    # A newly linked EXE can be temporarily locked while Windows inspects it.
+    # Only retry on an unchanged input, with a new resource handle each time.
+    if path.resolve()!=path or not path.is_file() or path.stat().st_nlink!=1:
+        raise ValueError('Expected a regular binary in the staging directory')
+    original=digest(path)
+    for delay in (0, .35, .9, 2, 4):
+        if delay:
+            time.sleep(delay)
+            if path.resolve()!=path or path.stat().st_nlink!=1 or digest(path)!=original:
+                raise RuntimeError('Binary changed while waiting to write resources')
+        try:
+            _write_resource(path,update)
+            return
+        except OSError as exc:
+            if getattr(exc,'winerror',None) not in (5,32,33,110,1224) or delay==4:
+                raise
+            print('Waiting for exclusive resource access',path.name,exc.winerror,flush=True)
+
+
+def _write_resource(path,update):
     dll=c.WinDLL("kernel32",use_last_error=True)
     begin=dll.BeginUpdateResourceW
     begin.argtypes=[w.LPCWSTR,w.BOOL];begin.restype=w.HANDLE
@@ -71,7 +93,9 @@ def resource(path):
             size,start=struct.unpack_from('<II',ico,pos+8)
             group.extend(ico[pos:pos+12]+struct.pack('<H',index+1))
             add(3,index+1,ico[start:start+size])
-        add(14,1,bytes(group));add(24,1,MANIFEST.replace(b'1.0.0.0',(VERSION+'.0').encode('ascii')));add(16,1,version_resource())
+        add(14,1,bytes(group))
+        add(24,1,MANIFEST.replace(b'DBTurbo.Desktop',b'DBTurbo.Releases') if update else MANIFEST)
+        add(16,1,version_resource(update))
     except BaseException:
         end(handle,True)
         raise
@@ -102,11 +126,19 @@ def make_payload():
 def make():
     import pefile
     OUT.mkdir(exist_ok=True,parents=True)
-    inspect_win(B/'win',strict=True)
-    key=make_payload()
     exe=B/'new-desktop.exe'
     env=dict(os.environ,GOROOT=str(B/'go'),GOCACHE=str(B/'gocache'),GOPATH=str(B/'gopath'),GOTMPDIR=str(B),
              GOFLAGS='',GOENV='off',GOTOOLCHAIN='local',GOPROXY='off',GOTELEMETRY='off',CGO_ENABLED='0',GOOS='windows',GOARCH='amd64')
+    subprocess.run([str(B/'go/bin/go.exe'),'test','-buildvcs=false','-count=1','./updater'],
+                   cwd=LAUNCH,check=True,env=env)
+    helper=B/'win/assets/updater.exe'
+    if helper.resolve()!=helper:raise ValueError('Unexpected updater path')
+    subprocess.run([str(B/'go/bin/go.exe'),'build','-buildvcs=false','-trimpath','-ldflags',
+                    '-s -w -buildid= -X main.version='+VERSION,'-o',str(helper),'./updater'],
+                   cwd=LAUNCH,check=True,env=env)
+    resource(helper,update=True)
+    inspect_win(B/'win',strict=True)
+    key=make_payload()
     flags='-s -w -buildid= -H=windowsgui -X main.version='+VERSION+' -X main.indexHash='+key
     subprocess.run([str(B/'go/bin/go.exe'),'build','-buildvcs=false','-trimpath','-ldflags',flags,'-o',str(exe),'.'],
                    check=True,cwd=LAUNCH,env=env)

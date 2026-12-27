@@ -2,6 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 import gzip
+import zipfile
 import os
 import sqlite3
 import sys
@@ -22,6 +23,10 @@ def choose(d):
     d.toggle(False)
     assert not d.yes.isEnabled()
     d.find.setText('objects')
+    d.toggle(None)
+    assert d.selected()==['objects']
+    d.toggle(None)
+    assert not d.yes.isEnabled()
     d.toggle(True)
     assert d.yes.isEnabled() and d.selected()==['objects']
     d.find.clear()
@@ -58,7 +63,9 @@ def local(t):
     backup=t/'还原测试.sql.gz'
     f.path.setText(str(backup))
     assert f.format.currentData()=='.sql.gz'
-    action(w,f.start_button,'exported')
+    events=action(w,f.start_button,'exported')
+    for stage in ('checking','compress','check_zip'):
+        assert any(s==stage and a and a==b for s,a,b in events),events
     assert f.result and f.use_file.isVisible()
     text=gzip.decompress(backup.read_bytes()).decode()
     assert 'sample_view' not in text and text.count('INSERT INTO')==51
@@ -86,6 +93,28 @@ def local(t):
         db.execute(ddl)
     w.form.sqlite_path.setText(str(partial))
     action(w,w.form.primary,'verified',True)
+    w.nav[0].click()
+    w.export_btn.click()
+    f.content.setCurrentIndex(f.content.findData('ddl'))
+    assert f.content.currentData()=='ddl'
+    schema=t/'结构.zip'
+    f.path.setText(str(schema))
+    events=action(w,f.start_button,'exported')
+    assert any(s=='ddl' and a==b==1 for s,a,b in events),events
+    with zipfile.ZipFile(schema) as z:
+        assert len(z.namelist())==1
+        sql=z.read(z.namelist()[0]).decode()
+        assert 'CREATE TABLE' in sql and 'CREATE INDEX' in sql and 'INSERT INTO' not in sql
+        assert 'empty_table' not in sql
+    f.use_file.click()
+    empty=t/'结构.sqlite'
+    empty.touch()
+    w.form.sqlite_path.setText(str(empty))
+    assert not w.form.values().get('data_only')
+    action(w,w.form.primary,'verified',True)
+    with closing(sqlite3.connect(empty)) as db:
+        assert db.execute('SELECT COUNT(*) FROM objects').fetchone()==(0,)
+        assert db.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()==[('ix_title',)]
     w.close()
     with closing(sqlite3.connect(src)) as first:
         rows=first.execute('SELECT * FROM objects ORDER BY id').fetchall()
@@ -95,7 +124,51 @@ def local(t):
             assert second.execute('SELECT * FROM objects ORDER BY id').fetchall()==rows
             names={r[0] for r in second.execute('SELECT name FROM sqlite_schema')}
             assert ('empty_table' in names and 'ix_title' in names)==(path==dst)
-    print('PASS SQLite 25001 rows, empty table, index, Unicode, NULL, binary, selection, data-only, cancellation, no changes to source',flush=True)
+    print('PASS SQLite 25001 rows, empty table, index, Unicode, NULL, binary, filtered inversion, data-only, structure-only, ZIP and Gzip progress, cancellation, no changes to source',flush=True)
+
+
+def many_tables(t):
+    setup_profile(t)
+    src=t/'catalog.sqlite'
+    names=[f'export_{i:04}_'+'观测记录'*6 for i in range(3103)]
+    with closing(sqlite3.connect(src)) as db:
+        db.execute("BEGIN")
+        for name in names:
+            db.execute('CREATE TABLE "'+name+'" (id INTEGER PRIMARY KEY)')
+        db.commit()
+    w=launch()
+    w.export_btn.click()
+    f=w.export
+    f.dbtype.setCurrentIndex(f.dbtype.findData('sqlite'))
+    f.sqlite_path.setText(str(src))
+
+    def select_list(d):
+        from PySide6.QtCore import Qt
+        assert d.model.rowCount()==3103
+        d.toggle(False)
+        d.find.setText('EXPORT_00')
+        assert d.model.rowCount()==100
+        role=Qt.ItemDataRole.CheckStateRole
+        first=d.model.index(0)
+        assert d.model.setData(first,Qt.CheckState.Checked.value,role)
+        assert d.selected()==names[:1]
+        assert d.model.setData(first,Qt.CheckState.Unchecked.value,role)
+        assert not d.yes.isEnabled()
+        d.toggle(None)
+        d.find.clear()
+        assert d.selected()==names[:100] and d.model.rowCount()==3103
+        d.yes.click()
+
+    action(w,f.pick_tables,'listed',selector=select_list)
+    assert f.selection==names[:100]
+    assert isinstance(f.settings()['tables'],dict)
+    f.content.setCurrentIndex(f.content.findData('ddl'))
+    sql=t/'selection.sql'
+    f.path.setText(str(sql))
+    action(w,f.start_button,'exported')
+    assert [e.name for e in Logical(sql,'sqlite').tables.values()]==names[:100]
+    w.close()
+    print('PASS GUI list of 3,103 long table names, filtered 100-table export, complete statement review',flush=True)
 
 
 def fields(form,credentials,kind):
@@ -145,7 +218,9 @@ if __name__=='__main__':
     try:
         for kind in sys.argv[2:] or ('sqlite','h2','derby'):
             with tempfile.TemporaryDirectory(dir=project/'build',prefix='export-trial-') as tmp:
-                if kind=='sqlite':local(Path(tmp))
+                if kind=='sqlite':
+                    local(Path(tmp))
+                    many_tables(Path(tmp))
                 else:jdbc(Path(tmp),kind)
     except Exception:
         import traceback

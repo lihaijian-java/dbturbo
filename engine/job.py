@@ -1,6 +1,6 @@
 """Plan and run a high-throughput, resumable OceanBase restore with a durable journal."""
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import hashlib
 import json
@@ -13,6 +13,7 @@ import time
 
 from dump import require, ident, Stop
 from ob import packets, packets_for_ranges
+import stage_progress
 
 _EMIT_LOCK = threading.Lock()
 
@@ -67,16 +68,54 @@ def _contiguous_batch(ranges):
 
 
 class WriteMeter:
-    """Throughput over recent observations. ETA suppresses wild extrapolation during empty-table bursts."""
-    def __init__(self,total,now=None):
-        self.total=total
-        t0=time.monotonic() if now is None else now
-        self.started=t0
-        self.points=deque([(t0,0)])
+    """Bounded, monotonic-time estimate for row writes, excluding later verification."""
+    STALE = 20
+    REFRESH = 5
 
-    def read(self,rows,now=None):
+    def __init__(self,total,now=None,*,pending=(),main_rows=None):
+        self.total=total
+        # Only a strictly sequential main-table phase has a known row boundary.
+        # Other tables may still take minutes of DDL after this point.
+        require(main_rows is None or 0<main_rows<=total,"Invalid main table estimate")
+        self.main_rows=main_rows
+        self.started=time.monotonic() if now is None else now
+        self.points=deque([(self.started,0)])
+        self.last_time=self.last_change=self.started
+        self.last_rows=0
+        self.rate=0.0
+        self.finish=None
+        self.last_estimate=None
+        self.table_tail=False
+        # A few thousand lookup rows can precede millions of main-table rows.
+        # Do not forecast the entire job from lookup-table DDL throughput.
+        self.wait_for=next((k for k,n in pending if 0<n<total and n*5>=total*4),None)
+
+    def received(self,key,rows,now=None):
+        """Called under the progress lock after a positive row acknowledgement."""
+        if self.wait_for is None or self.wait_for!=key:
+            return
+        self.wait_for=None
         now=time.monotonic() if now is None else now
-        require(self.points[-1][1]<=rows<=self.total, "Inconsistent write count")
+        if now-self.started>=5:
+            # Exclude the earlier DDL-only interval and the first arriving burst.
+            self.points.clear()
+            self.points.append((now,rows))
+            self.last_change=now
+
+    def read(self,rows,now=None,*,completed=0,tables=0):
+        now=time.monotonic() if now is None else now
+        require(self.last_rows<=rows<=self.total and now>=self.last_time, "Inconsistent write count")
+        delta=rows-self.last_rows
+        self.last_time=now
+        if now-self.last_change>=self.STALE:
+            # Don't project an old burst through a long DDL, an index build or a stall.
+            self.finish=self.last_estimate=None
+            self.rate=0.0
+            self.points.clear()
+            self.points.append((now,rows))
+        if delta:
+            self.last_change=now
+        self.last_rows=rows
         while len(self.points)>1 and now-self.points[1][0]>=60:
             self.points.popleft()
         start,count=self.points[0]
@@ -84,16 +123,60 @@ class WriteMeter:
         rate=(rows-count)/duration if duration>=2 else 0.0
         if now-self.points[-1][0]>=1:
             self.points.append((now,rows))
-        # Avoid absurd months-away ETA when only a handful of rows have been written
-        # (e.g. while creating hundreds of empty tables first).
-        min_rows = min(500, max(1, self.total // 200))
-        seconds = None
-        if rate >= 5.0 and rows >= min_rows and rows < self.total:
-            est = round((self.total - rows) / rate)
-            if est < 30 * 86400:
-                seconds = est
-        return dict(attempted_rows=rows,write_rows=self.total,rows_per_second=round(rate,1),
-                    data_only_eta_seconds=seconds)
+
+        min_rows=min(500,max(20,self.total//200))
+        # Thousands of small tables can remain after one fast large table.
+        # Keep throughput visible but do not convert that burst into a false ETA.
+        # Stay in this mode through the final small tables. Re-enabling
+        # the previous burst when 5% of the tables remain revives a bogus ETA.
+        goal=self.main_rows or self.total
+        if self.main_rows is not None:
+            self.table_tail=rows>=goal
+        elif tables-completed>=max(16,tables//20) and rows*10>=self.total*9:
+            self.table_tail=True
+        valid=(duration>=5 and rows-count>=min_rows and rate>=5 and rows<goal
+               and not self.table_tail and self.wait_for is None)
+        if not valid or (self.finish is not None and self.finish<=now):
+            self.finish=None
+        if valid and delta and (self.last_estimate is None or now-self.last_estimate>=self.REFRESH):
+            # Smooth the rate over elapsed time, not the number of progress callbacks.
+            gap=now-self.last_estimate if self.last_estimate is not None else 0
+            weight=1.0-0.5**(gap/12.0) if self.rate else 1.0
+            self.rate+=(rate-self.rate)*weight
+            self.last_estimate=now
+            estimate=(goal-rows)/self.rate
+            if estimate<30*86400:
+                target=now+estimate
+                # Suppress clock jitter when the estimated finish hasn't materially moved.
+                tolerance=min(30.0,max(2.0,estimate*0.03))
+                if self.finish is None or abs(target-self.finish)>tolerance:
+                    self.finish=target
+            else:
+                self.finish=None
+        seconds=max(1,round(self.finish-now)) if self.finish is not None else None
+        info=dict(attempted_rows=rows,write_rows=self.total,rows_per_second=round(rate,1),
+                  data_only_eta_seconds=seconds)
+        if self.main_rows is not None:
+            info["main_write_rows"]=self.main_rows
+        return info
+
+
+class VerifyMeter:
+    """Publish counts only, after each successful independent read-back."""
+    def __init__(self,total):
+        self.total=total
+        self.checked=0
+        self.last=0.0
+        self.lock=threading.Lock()
+
+    def add(self,n=1):
+        with self.lock:
+            self.checked+=n
+            require(self.checked<=self.total,'Too many verification results')
+            now=time.monotonic()
+            if self.checked==self.total or now-self.last>=0.8:
+                self.last=now
+                emit(checked_tables=self.checked)
 
 
 def policy(d,a):
@@ -109,13 +192,15 @@ def policy(d,a):
 
 
 def snapshot(db,d,actions):
+    stage_progress.report("catalog")
     objects=db.objects()
     ids=db.ids()
     blocked=db.dependencies() if 'replace' in actions.values() else set()
     conflicts=[]
     originals={}
-    for k,t in d.tables.items():
-        require(all(b.size<=db.limit for b in t.batches),'Packet too large for '+k)
+    stage_progress.report("objects",0,len(d.tables))
+    for number,(k,t) in enumerate(d.tables.items(),1):
+        require(t.batches.largest<=db.limit,'Packet too large for '+k)
         if actions[k]=='new':
             if k in objects or k in ids:
                 conflicts.append(k)
@@ -123,6 +208,7 @@ def snapshot(db,d,actions):
             conflicts.append(k)
         else:
             originals[k]=ids[k]
+        stage_progress.report("objects",number,len(d.tables))
     conflicts.extend(k for k in d.views if k in objects)
     if conflicts:
         raise Stop(f'{len(conflicts)} missing, protected or conflicting objects: '+', '.join(conflicts[:12]))
@@ -147,7 +233,8 @@ def _bindings_compatible(saved, current):
 
 
 class Journal:
-    """Atomic durable checkpoints using a batched single-file store (plus legacy part-*.json read compatibility)."""
+    """Atomic job state, durable table deltas, and legacy snapshot compatibility."""
+    LOG_THRESHOLD = 128
     def __init__(self,path,private=False,on_start=None,flush_interval=1.5):
         self.on_start=on_start
         self.private=private
@@ -158,7 +245,8 @@ class Journal:
         self._flush_interval=flush_interval
         self._lock=threading.RLock()
         self._parts=None
-        self._dirty=False
+        self._dirty={}
+        self._log=None
         self._last_flush=0.0
 
     def __enter__(self):
@@ -179,7 +267,8 @@ class Journal:
 
     def __exit__(self,*exc):
         try:
-            self.flush()
+            if self._log is None or not self._log.failed:
+                self.flush()
         finally:
             self.lock.close()
 
@@ -187,6 +276,17 @@ class Journal:
         tmp=path.with_suffix('.tmp')
         if self.private:
             from privacy import seal, atomic
+            if path==self.file:
+                if obj.get('complete') and self._log is not None:
+                    self.flush()
+                    # Publish the compact snapshot before marking the job complete.
+                    self.save(self.parts_file,self._parts)
+                    self._log=None
+                    obj.pop('part_log_id',None)
+                elif not path.exists() and len(obj.get('order',()))>=self.LOG_THRESHOLD:
+                    from checkpoint_log import PartLog
+                    obj['part_log_id']=secrets.token_hex(16)
+                    self._log=PartLog(self.parts_file,obj['part_log_id'])
             atomic(path,seal(obj))
             if path==self.file and self.on_start:
                 action,self.on_start=self.on_start,None
@@ -215,16 +315,24 @@ class Journal:
         # Read legacy per-table checkpoint files first (if resuming a v1.2.0 job).
         if self.base.is_dir():
             for p in self.base.glob('part-*.json'):
-                try:
-                    st = self.read(p)
-                    if isinstance(st, dict) and 'key' in st:
-                        loaded[st['key']] = st
-                except Exception:
-                    pass
+                st = self.read(p)
+                require(isinstance(st,dict) and isinstance(st.get('key'),str) and
+                        self.checkpoint(st['key'])==p, 'Unexpected legacy checkpoint')
+                loaded[st['key']] = st
         if self.parts_file.is_file():
-            data = self.read(self.parts_file)
-            if isinstance(data, dict):
-                loaded.update(data)
+            data=None
+            if self.private and self.file.is_file():
+                token=self.read(self.file).get('part_log_id')
+                if token:
+                    from checkpoint_log import PartLog
+                    log=PartLog(self.parts_file,token)
+                    data=log.load()
+                    if data is not None:
+                        self._log=log
+            if data is None:
+                data=self.read(self.parts_file)
+            require(isinstance(data,dict),'Unexpected checkpoint format')
+            loaded.update(data)
         self._parts = loaded
 
     def part(self,k):
@@ -234,21 +342,19 @@ class Journal:
             if state is not None:
                 require(state.get('key')==k,'Unexpected checkpoint')
                 return dict(state)
-            p = self.checkpoint(k)
-            if p.exists():
-                state = self.read(p)
-                require(not state or state['key']==k,'Unexpected checkpoint')
-                if state:
-                    self._parts[k] = dict(state)
-                return state
+            # The entire legacy directory was read under the writer lock. Avoid one
+            # failed file lookup per table on every scheduling and progress pass.
             return {}
 
     def flush(self):
         with self._lock:
             if not self._dirty or self._parts is None:
                 return
-            self.save(self.parts_file, self._parts)
-            self._dirty = False
+            if self._log is not None:
+                self._log.append(self._dirty)
+            else:
+                self.save(self.parts_file,self._parts)
+            self._dirty.clear()
             self._last_flush = time.monotonic()
 
     def record(self,k,s,phase,immediate=False,**values):
@@ -257,15 +363,12 @@ class Journal:
             self._ensure_loaded()
             s.update(key=k,phase=phase,**values)
             self._parts[k]=dict(s)
-            self._dirty=True
-            now=time.monotonic()
-            if immediate or (now-self._last_flush)>=self._flush_interval:
-                self.save(self.parts_file,self._parts)
-                self._dirty=False
-                self._last_flush=now
+            self._dirty[k]=self._parts[k]
+            if immediate or (time.monotonic()-self._last_flush)>=self._flush_interval:
+                self.flush()
 
     def update(self,k,s,phase,**values):
-        immediate = phase in ('publishing','committing') or values.pop('_immediate',False)
+        immediate = values.pop('_immediate',False) or phase in ('publishing','committing')
         self.record(k,s,phase,immediate=immediate,**values)
 
     def status(self):
@@ -293,12 +396,21 @@ def precheck_kept(db,d,actions,originals):
     replace_tables = {k: d.tables[k] for k, how in actions.items() if how == 'replace'}
     if not kept_tables and not replace_tables:
         return {}
+    stage_progress.report("structure")
     sigs = db.bulk_structures({**kept_tables, **replace_tables})
     all_ids = db.ids()
+    if kept_tables:
+        stage_progress.report("kept",0,len(kept_tables))
+    batched={k:t for k,t in kept_tables.items() if t.rows<=2048}
+    if len(batched)>=4 and hasattr(db,'bulk_check_counts'):
+        db.bulk_check_counts([(t.name,t.rows) for t in batched.values()])
+    else:
+        batched={}
     result={}
     for k,t in kept_tables.items():
-        require(all_ids.get(k)==originals[k] and db.count(t.name)==t.rows,'Keep row count or ID mismatch: '+k)
+        require(all_ids.get(k)==originals[k] and (k in batched or db.count(t.name)==t.rows),'Keep row count or ID mismatch: '+k)
         result[k]=sigs[k]
+        stage_progress.report("kept",len(result),len(kept_tables))
         if len(result)%100==0:
             emit(checked_kept=len(result))
     return result
@@ -434,6 +546,7 @@ def _legacy_table(db,j,job,k,t,f,idx,report,own_ids=None):
         j.update(k,s,'appending',summary=summary,pre_id=s['candidate_id'])
         emit(indexing=k,rows=t.rows)
         db.append(cand,stage,t.rows)
+        emit(indexed=True)
         after=new_id(db,cand)
         require(after not in (old,s['stage_id']) and db.structure(cand,t)==s['sig']
                 and db.fingerprint(cand,t)==summary,'APPEND verification failed')
@@ -443,6 +556,16 @@ def _legacy_table(db,j,job,k,t,f,idx,report,own_ids=None):
     publish(db,j,t,k,old,cand,prev,stage,s,own_ids)
 
 
+def _insert(db,dest,cols,values,n,stopped=None):
+    budget=getattr(db,'write_budget',None)
+    if budget is None:
+        return db.write(dest,cols,values,n,db.local)
+    with budget.slot(db):
+        if stopped is not None and stopped():
+            return None
+        return db.write(dest,cols,values,n,db.local)
+
+
 def _load_packets_parallel(pool,dest,k,t,d_path,j,s,report,max_bytes=2*1024**2,external_stop=None):
     """Stream packets sequentially from disk while all worker connections insert concurrently."""
     done_ranges = _state_ranges(s)
@@ -450,12 +573,15 @@ def _load_packets_parallel(pool,dest,k,t,d_path,j,s,report,max_bytes=2*1024**2,e
     if not gaps:
         return
     workers = min(len(pool), max(1, len(t.batches)))
+    budget=getattr(pool[0],'write_budget',None)
+    if budget is not None:
+        max_bytes=min(max_bytes,256*1024 if budget.small else 1024*1024)
     if workers == 1:
         with d_path.open('rb') as f:
             for b_start,b_end,cols,n,values in packets_for_ranges(t,f,gaps,pool[0].limit,max_bytes):
                 if external_stop is not None and external_stop.is_set():
                     return
-                method = pool[0].write(dest,cols,values,n,pool[0].local)
+                method = _insert(pool[0],dest,cols,values,n)
                 done_ranges = add_range(done_ranges,b_start,b_end)
                 new_rows = s['rows'] + n
                 j.update(k,s,'loading',batch=_contiguous_batch(done_ranges),
@@ -507,7 +633,9 @@ def _load_packets_parallel(pool,dest,k,t,d_path,j,s,report,max_bytes=2*1024**2,e
                 if stopped():
                     continue
                 b_start,b_end,cols,n,values = item
-                method = wdb.write(dest,cols,values,n,wdb.local)
+                method = _insert(wdb,dest,cols,values,n,stopped)
+                if method is None and stopped():
+                    continue
                 result_q.put(('ok', b_start, b_end, n, method))
         except BaseException as exc:
             stop_event.set()
@@ -527,7 +655,13 @@ def _load_packets_parallel(pool,dest,k,t,d_path,j,s,report,max_bytes=2*1024**2,e
     pending_rows = 0
     try:
         while alive > 0:
-            msg = result_q.get()
+            try:
+                msg = result_q.get(timeout=3)
+            except queue.Empty:
+                if first_exc is None and not stopped():
+                    report(k,s['rows'],'waiting',pending_rows)
+                    pending_rows=0
+                continue
             kind = msg[0]
             if kind == 'done':
                 alive -= 1
@@ -573,8 +707,52 @@ def _load_packets_parallel(pool,dest,k,t,d_path,j,s,report,max_bytes=2*1024**2,e
         raise first_exc
 
 
+# A separate online ALTER has a significant setup cost in OceanBase. Use
+# inline indexes for bounded loads and keep uniqueness enforced from row one.
+_DEFER_INDEX_BYTES = 32 * 1024**2
+_DEFER_INDEX_ROWS = 100_000
+
+
+def _create_for_load(t,dest):
+    if t.size < _DEFER_INDEX_BYTES and t.rows < _DEFER_INDEX_ROWS:
+        return t.create(dest), ()
+    sql,indexes=t.create_deferred(dest)
+    if any(clause.lstrip().upper().startswith('UNIQUE') for clause in indexes):
+        return t.create(dest), ()
+    return sql,indexes
+
+
+def _mixed_lanes(connections,small_tables,remaining,budget):
+    """Connections reserved for the large-table stream while DDL is active."""
+    writers=min(max(1,connections//2),8)
+    # On a small tenant a broad DML stream competes with catalog work and
+    # forces frequent freezes. Reserve more independent connections for the
+    # many-table case. Do not infer memory size from missing system views or
+    # constrain a write-heavy dump with only a short list of other tables.
+    if (budget is not None and budget.small and small_tables>=128 and
+            remaining<=small_tables*4096):
+        writers=min(writers,2)
+    return writers
+
+
+def _load_main_first(large,small_count,existing,remaining,budget,workers):
+    """Avoid catalog contention for one dominant stream on small OceanBase tenants."""
+    if not (budget is not None and budget.small and workers>=4 and
+            len(large)==1 and small_count>=1024):
+        return False
+    _,key,table=large[0]
+    left=table.rows-existing[key]
+    return left>=1_000_000 and left*10>=remaining*9
+
+
+def _packet_target(t,workers):
+    # Avoid starving a large connection pool with just one or two packets.
+    # A source statement is indivisible, including when resuming old ranges.
+    return min(2*1024**2,max(256*1024,(t.size+workers-1)//workers))
+
+
 def _direct_large_table(pool,j,job,k,t,d_path,idx,report,own_ids,external_stop=None):
-    """Fast direct-load path for large tables: defer secondary indexes, load in parallel, add indexes."""
+    """Fast direct-load path for large tables: parallel packets with bounded index work."""
     db = pool[0]
     s = j.part(k)
     old = job['originals'].get(k)
@@ -589,7 +767,7 @@ def _direct_large_table(pool,j,job,k,t,d_path,idx,report,own_ids,external_stop=N
     dest = t.name if old is None else f"obr_{job['tag']}_{idx}_ready"
     prev = f"obr_{job['tag']}_{idx}_prior" if old is not None else None
     if not s:
-        create_sql, deferred_idx = t.create_deferred(dest)
+        create_sql, deferred_idx = _create_for_load(t,dest)
         db.execute(create_sql)
         cid = new_id(db, dest)
         j.update(k,s,'loading',_immediate=True,direct=(old is None),candidate_id=cid,
@@ -600,7 +778,7 @@ def _direct_large_table(pool,j,job,k,t,d_path,idx,report,own_ids,external_stop=N
         deferred_idx = tuple(s.get('deferred', ()))
 
     _load_packets_parallel(pool, dest, k, t, d_path, j, s, report,
-                           max_bytes=2*1024**2, external_stop=external_stop)
+                           max_bytes=_packet_target(t,len(pool)), external_stop=external_stop)
     if external_stop is not None and external_stop.is_set():
         return
     require(s['rows'] == t.rows and db.count(dest) == t.rows, 'Loaded count mismatch: ' + k)
@@ -608,6 +786,7 @@ def _direct_large_table(pool,j,job,k,t,d_path,idx,report,own_ids,external_stop=N
     if deferred_idx:
         emit(indexing=k, rows=t.rows)
         db.add_indexes(dest, deferred_idx)
+        emit(indexed=True)
         j.record(k, s, 'loading', immediate=True, deferred=[])
 
     sig = db.structure(dest, t)
@@ -621,11 +800,57 @@ def _direct_large_table(pool,j,job,k,t,d_path,idx,report,own_ids,external_stop=N
         publish(db, j, t, k, old, dest, prev, f"obr_{job['tag']}_{idx}_load", s, own_ids)
 
 
-def _fast_verify(pool,d,j,job,actions):
-    """Bulk catalog verification + batched empty-table checks + parallel COUNT(*) verification."""
+def grow_pool(pool, total):
+    """Overlap connection handshakes, including the driver's identity checks.
+
+    Transfer all successful connections to the caller, even if a sibling fails.
+    Its existing finally block owns cleanup. Do not start DML on a partial pool.
+    """
+    count = total - len(pool)
+    if count <= 0:
+        return
+    if count == 1:
+        pool.append(pool[0].clone())
+        return
+    futures = []
+    try:
+        with ThreadPoolExecutor(max_workers=min(4, count), thread_name_prefix='connect') as group:
+            for _ in range(count):
+                futures.append(group.submit(pool[0].clone))
+    finally:
+        for f in futures:
+            if not f.cancelled() and f.exception() is None:
+                pool.append(f.result())
+    for f in futures:
+        f.result()
+
+
+def catalog_signatures(pool,tables,workers):
+    """Give each catalog reader an exclusive connection and disjoint tables."""
+    readers=min(max(1,workers),4,max(1,(len(tables)+127)//128))
+    if readers==1:
+        return pool[0].bulk_structures(tables)
+    grow_pool(pool,readers)
+    items=list(tables.items())
+    def read_slice(i):
+        result={}
+        for start in range(i*128,len(items),readers*128):
+            batch=dict(items[start:start+128])
+            result.update(pool[i].bulk_structures(batch))
+        return result
+    result={}
+    with ThreadPoolExecutor(max_workers=readers,thread_name_prefix='catalog') as group:
+        for signatures in group.map(read_slice,range(readers)):
+            result.update(signatures)
+    require(result.keys()==tables.keys(),'Incomplete catalog verification')
+    return result
+
+
+def _fast_verify(pool,d,j,job,actions,workers):
+    """Bulk catalog verification followed by bounded, exact group checks."""
     db = pool[0]
     all_ids = db.ids()
-    all_sigs = db.bulk_structures(d.tables)
+    all_sigs = catalog_signatures(pool,d.tables,workers)
     empty_names = []
     non_empty = []
     for k, t in d.tables.items():
@@ -643,41 +868,61 @@ def _fast_verify(pool,d,j,job,actions):
         else:
             non_empty.append((t.name, t.rows))
 
-    if empty_names:
-        non_empty_unexpected = db.bulk_check_empty(empty_names)
-        if non_empty_unexpected:
-            raise Stop('Completed object drift: ' + non_empty_unexpected[0])
-
-    if non_empty:
-        workers = min(len(pool), len(non_empty))
-        if workers <= 1:
-            for k, expected_rows in non_empty:
-                require(db.count(k) == expected_rows, 'Completed object drift: ' + k)
+    # A single caller used to walk every empty-table group and every small
+    # COUNT group serially. Dispatch independent groups to bounded readers.
+    meter=VerifyMeter(len(d.tables))
+    tasks=[]
+    small=[]
+    if hasattr(db,'bulk_check_counts'):
+        small=[item for item in non_empty if item[1]<=2048]
+        if len(small)>=4:
+            non_empty=[item for item in non_empty if item[1]>2048]
         else:
-            q = queue.Queue()
-            for item in non_empty:
-                q.put(item)
-            err = []
-            def verify_worker(wdb):
-                while not err:
-                    try:
-                        k, expected_rows = q.get_nowait()
-                    except queue.Empty:
-                        return
-                    try:
-                        if wdb.count(k) != expected_rows:
-                            err.append(Stop('Completed object drift: ' + k))
-                            return
-                    except BaseException as exc:
-                        err.append(exc)
-                        return
-            threads = [threading.Thread(target=verify_worker, args=(pool[i],), daemon=True) for i in range(workers)]
-            for th in threads:
-                th.start()
-            for th in threads:
-                th.join()
-            if err:
-                raise err[0]
+            small=[]
+    for item in sorted(non_empty,key=lambda item:-item[1]):
+        tasks.append(('single',[item]))
+    for kind,items,chunk in (('count',small,24),('empty',empty_names,40)):
+        for off in range(0,len(items),chunk):
+            tasks.append((kind,items[off:off+chunk]))
+
+    # Reserve connections only for real work. Bound simultaneous catalog-heavy
+    # plans even if the user's DML limit is high.
+    readers=min(workers,max(1,len(tasks)),max(4,len(non_empty)))
+    grow_pool(pool,readers)
+    todo=queue.Queue()
+    for task in tasks:
+        todo.put(task)
+    stop=threading.Event()
+
+    def read_back(wdb):
+        while not stop.is_set():
+            try:
+                kind,items=todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                if kind=='empty':
+                    unexpected=wdb.bulk_check_empty(items)
+                    if unexpected:
+                        raise Stop('Completed object drift: '+unexpected[0])
+                elif kind=='count':
+                    wdb.bulk_check_counts(items)
+                else:
+                    name,expected=items[0]
+                    require(wdb.count(name)==expected,'Completed object drift: '+name)
+                meter.add(len(items))
+            except BaseException:
+                stop.set()
+                raise
+
+    if readers==1:
+        read_back(db)
+    else:
+        with ThreadPoolExecutor(max_workers=readers,thread_name_prefix='verify') as threads:
+            futures=[threads.submit(read_back,wdb) for wdb in pool[:readers]]
+            for task in futures:
+                task.result()
+    require(meter.checked==meter.total,'Incomplete independent verification')
 
 
 def view_signature(db,k):
@@ -691,6 +936,7 @@ def run(db,d,a,j):
     bind=binding(a,d,db,actions)
     verify=a.command=='verify'
     if not verify:
+        stage_progress.report("sessions")
         db.quiet()
     if a.command in ('preflight','restore'):
         originals=snapshot(db,d,actions)
@@ -719,11 +965,7 @@ def run(db,d,a,j):
     pool = [db]
     try:
         if verify:
-            non_empty_cnt = sum(1 for t in d.tables.values() if t.rows > 0)
-            need = min(workers, max(1, non_empty_cnt))
-            for _ in range(need - 1):
-                pool.append(db.clone())
-            _fast_verify(pool, d, j, job, actions)
+            _fast_verify(pool,d,j,job,actions,workers)
             for k in d.views:
                 s = j.part(k)
                 require(s.get('phase') == 'done' and view_signature(db, k) == s['sig'], 'View drift: ' + k)
@@ -739,14 +981,16 @@ def run(db,d,a,j):
             if s.get('phase') == 'done':
                 done_tables[k] = (t, s)
         if done_tables:
+            stage_progress.report("checkpoint",0,len(done_tables))
             all_ids = db.ids()
-            all_sigs = db.bulk_structures({k: t for k, (t, _) in done_tables.items()})
-            for k, (t, s) in done_tables.items():
+            all_sigs = catalog_signatures(pool,{k: t for k, (t, _) in done_tables.items()},workers)
+            for number,(k,(t,s)) in enumerate(done_tables.items(),1):
                 old = job['originals'].get(k) if not s.get('kept') else None
                 require(all_ids.get(k) == s['id'] and all_sigs.get(k) == s['sig'],
                         'Completed object drift: ' + k)
                 if old:
                     require(all_ids.get(s['rollback']) == old, 'Rollback copy missing or changed')
+                stage_progress.report("checkpoint",number,len(done_tables))
 
         pending_small = []
         pending_large = []
@@ -759,16 +1003,16 @@ def run(db,d,a,j):
             if actions[k] == 'keep':
                 sig = inspect_keep(db, t, k, job['originals'][k])
                 j.update(k, s, 'done', id=job['originals'][k], sig=sig, rows=t.rows, kept=True)
+                existing[k] = t.rows
                 continue
-            if actions[k] == 'replace' or s.get('stage_id') or s.get('phase') in ('ready','publishing','checking','created','appending'):
-                if t.rows >= threshold and not s.get('stage_id') and s.get('phase') not in ('ready','publishing','checking','created','appending'):
-                    pending_large.append((idx, k, t))
-                else:
-                    pending_legacy.append((idx, k, t))
-            elif t.rows >= threshold:
-                pending_large.append((idx, k, t))
+            legacy = (s.get('stage_id') or s.get('phase') in ('ready','publishing','checking','created','appending')
+                      or (s.get('phase')=='loading' and 'direct' not in s and s.get('candidate_id')))
+            if legacy or (actions[k]=='replace' and t.rows<threshold):
+                pending_legacy.append((idx,k,t))
+            elif t.rows>=threshold:
+                pending_large.append((idx,k,t))
             else:
-                pending_small.append((idx, k, t))
+                pending_small.append((idx,k,t))
 
         # Largest tables first so big DML overlaps maximally with DDL and avoids tail stalls.
         if len(pending_large) > 1:
@@ -780,15 +1024,24 @@ def run(db,d,a,j):
         if overlap:
             need_workers = workers
         elif pending_large or len(pending_small) > 1:
-            need_workers = min(workers, max(len(pending_small), min(workers, 8) if pending_large else 1))
-        for _ in range(need_workers - 1):
-            pool.append(db.clone())
+            senders=max((min(len(t.batches),workers) for _,_,t in pending_large),default=1)
+            need_workers=min(workers,max(len(pending_small),senders,1))
+        grow_pool(pool, need_workers)
         own_ids = {conn.conn_id for conn in pool}
 
         remaining = job['rows'] - sum(existing.values())
+        budget=db.begin_writes(pool) if remaining>=8192 and hasattr(db,'begin_writes') else None
         written = 0
         completed_objects = len(done_tables) + sum(1 for k in d.tables if actions[k] == 'keep' and k not in done_tables)
-        meter = WriteMeter(remaining)
+        main_first=(overlap and _load_main_first(pending_large,len(pending_small),existing,
+                                                  remaining,budget,len(pool)) and
+                    actions[pending_large[0][1]]=='new')
+        main_rows=None
+        if main_first:
+            _,key,main=pending_large[0]
+            main_rows=main.rows-existing[key]
+        meter = WriteMeter(remaining,pending=((k,t.rows-existing[k]) for k,t in d.tables.items()),
+                           main_rows=main_rows)
         progress_lock = threading.Lock()
         last_emit = time.monotonic()
 
@@ -799,8 +1052,10 @@ def run(db,d,a,j):
                 if not force and now - last_emit < 1.2:
                     return
                 last_emit = now
-                snap = meter.read(written, now)
+                snap = meter.read(written, now, completed=completed_objects, tables=len(d.tables))
                 objs = completed_objects
+            if budget is not None:
+                snap.update(budget.snapshot())
             emit(phase="committed", objects=objs, **snap)
 
         def report(name, n, method, delta_n=0, silent=False):
@@ -808,10 +1063,13 @@ def run(db,d,a,j):
             with progress_lock:
                 if delta_n:
                     written += delta_n
+                    meter.received(name,written)
                 if silent:
                     return
-                metrics = meter.read(written)
+                metrics = meter.read(written, completed=completed_objects, tables=len(d.tables))
                 objs = completed_objects
+            if budget is not None:
+                metrics.update(budget.snapshot())
             seconds = metrics['data_only_eta_seconds']
             eta = None
             if seconds is not None and seconds < 10**9:
@@ -822,16 +1080,41 @@ def run(db,d,a,j):
 
         emit_progress(force=True)
 
+        def run_large(idx,k,t):
+            nonlocal completed_objects
+            db.quiet(own_ids)
+            _direct_large_table(pool,j,job,k,t,d.path,idx,report,own_ids)
+            with progress_lock:
+                completed_objects += 1
+            emit_progress(force=True)
+
+        if main_first:
+            run_large(*pending_large.pop())
+            overlap=False
+
         # Phase 1 (& overlapped Phase 2): Parallel direct CREATE + INSERT for small/medium tables,
         # optionally overlapped with concurrent large-table parallel DML on a dedicated sub-pool.
         if pending_small:
             pending_meta = {}  # k -> (t, s)
+            metadata_failed = False
             def flush_meta():
-                if not pending_meta:
+                nonlocal first_exc,metadata_failed
+                if not pending_meta or metadata_failed:
                     return
-                with db._io_lock:
-                    ids_map = db.ids()
-                    sigs_map = db.bulk_structures({k: t for k, (t, _) in pending_meta.items()})
+                try:
+                    with db._io_lock:
+                        ids_map = db.ids(*pending_meta)
+                        sigs_map = db.bulk_structures({k: t for k, (t, _) in pending_meta.items()})
+                except Exception as exc:
+                    # Do not hit a broken catalog session again in cleanup.
+                    # Drain successful writes into "loaded" checkpoints. A resume
+                    # checks these tables before attempting any new work.
+                    stop_all.set()
+                    metadata_failed=True
+                    pending_meta.clear()
+                    if first_exc is None:
+                        first_exc=exc
+                    return
                 for k, (t, s) in list(pending_meta.items()):
                     cid = ids_map.get(k)
                     require(cid, 'Cannot identify ' + k)
@@ -857,6 +1140,8 @@ def run(db,d,a,j):
                             tname = t.name
                             if s.get('phase') == 'loaded':
                                 with wdb._io_lock:
+                                    if s.get('candidate_id'):
+                                        require(new_id(wdb,tname)==s['candidate_id'],'Unexpected target ID: '+k)
                                     require(wdb.count(tname) == t.rows, 'Loaded count mismatch: ' + k)
                                 done_q.put(('small_ok', k, t, s, 0))
                                 continue
@@ -876,6 +1161,8 @@ def run(db,d,a,j):
                                 deferred_idx = ()
                             else:
                                 with wdb._io_lock:
+                                    if s.get('candidate_id'):
+                                        require(new_id(wdb,tname)==s['candidate_id'],'Unexpected target ID: '+k)
                                     require(wdb.count(tname) == s.get('rows', 0),
                                             'Uncertain commit; do not replay. Inspect ' + k)
                                 start_batch = int(s.get('batch', 0) or 0)
@@ -883,9 +1170,9 @@ def run(db,d,a,j):
                                 deferred_idx = tuple(s.get('deferred', ()))
                             pkt_count = 0
                             try:
-                                for end, cols, n, values in packets(t, f, start_batch, wdb.limit, max_bytes=2*1024**2):
+                                for end, cols, n, values in packets(t, f, start_batch, wdb.limit, max_bytes=256*1024 if budget and budget.small else 1024**2):
                                     with wdb._io_lock:
-                                        wdb.write(tname, cols, values, n, wdb.local)
+                                        _insert(wdb,tname,cols,values,n)
                                     done_rows += n
                                     start_batch = end
                                     pkt_count += 1
@@ -919,6 +1206,9 @@ def run(db,d,a,j):
                     def _run_s(wdb=c):
                         try:
                             small_worker(wdb)
+                        except BaseException as exc:
+                            stop_all.set()
+                            done_q.put(('small_err', exc))
                         finally:
                             done_q.put(('small_exit', None))
                     th = threading.Thread(target=_run_s, daemon=True)
@@ -928,7 +1218,7 @@ def run(db,d,a,j):
             wthreads = []
             ddl_done_event = threading.Event()
             if overlap:
-                dml_w = min(max(1, len(pool) // 2), 8)
+                dml_w = _mixed_lanes(len(pool),len(pending_small),remaining,budget)
                 ddl_w = min(len(pool) - dml_w, len(pending_small))
                 ddl_pool = pool[:ddl_w]
                 dml_pool = pool[ddl_w:]
@@ -943,9 +1233,12 @@ def run(db,d,a,j):
 
             if overlap:
                 dml_running = True
+                # Freeze the assignment before starting the thread. Scheduling can be
+                # delayed until after the parent has moved on to the next phase.
+                assigned, pending_large = tuple(pending_large), []
                 def dml_coordinator():
                     try:
-                        for idx, k, t in pending_large:
+                        for idx, k, t in assigned:
                             if stop_all.is_set():
                                 break
                             use_pool = pool if ddl_done_event.is_set() else dml_pool
@@ -960,7 +1253,6 @@ def run(db,d,a,j):
                         done_q.put(('dml_err', exc))
                 dml_thread = threading.Thread(target=dml_coordinator, daemon=True)
                 dml_thread.start()
-                pending_large = []  # Handled concurrently by dml_coordinator.
 
             first_exc = None
             try:
@@ -999,9 +1291,12 @@ def run(db,d,a,j):
                         stop_all.set()
                         continue
                     _, k, t, s, delta_rows = msg
-                    pending_meta[k] = (t, s)
+                    if not metadata_failed:
+                        pending_meta[k] = (t, s)
                     with progress_lock:
                         written += delta_rows
+                        if delta_rows:
+                            meter.received(k,written)
                         completed_objects += 1
                     if first_exc is None and not stop_all.is_set():
                         try:
@@ -1013,25 +1308,23 @@ def run(db,d,a,j):
                         if len(pending_meta) >= 500:
                             flush_meta()
                         emit_progress()
+                    else:
+                        j.record(k, s, 'loaded', batch=len(t.batches), rows=t.rows)
             finally:
                 stop_all.set()
                 for th in wthreads:
                     th.join(timeout=60)
                 if dml_thread is not None:
                     dml_thread.join(timeout=120)
-                if pending_meta:
-                    flush_meta()
+                # The last worker exit normally flushes the catalog. Do not
+                # issue new SQL here when unwinding a failed connection.
             if first_exc is not None:
                 raise first_exc
             emit_progress(force=True)
 
-        # Phase 2 (when not overlapped): Parallel packet loading for large tables + deferred index builds.
-        for idx, k, t in pending_large:
-            db.quiet(own_ids)
-            _direct_large_table(pool, j, job, k, t, d.path, idx, report, own_ids)
-            with progress_lock:
-                completed_objects += 1
-            emit_progress(force=True)
+        # Remaining serial large-table tasks retain their original order.
+        for task in pending_large:
+            run_large(*task)
 
         # Phase 3: Legacy / small replace tables.
         if pending_legacy:
@@ -1041,6 +1334,14 @@ def run(db,d,a,j):
                     with progress_lock:
                         completed_objects += 1
                     emit_progress(force=True)
+
+        # Never seal a successful job while a scheduled table is still missing.
+        require(completed_objects == len(d.tables) and written == remaining,
+                'Incomplete restore counters. Check the saved job before resuming.')
+        for k, t in d.tables.items():
+            part = j.part(k)
+            require(part.get('phase') == 'done' and part.get('rows') == t.rows,
+                    'Incomplete table checkpoint: ' + k)
 
         # Phase 4: Views (in dump order).
         for k, query in d.views.items():

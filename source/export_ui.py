@@ -1,11 +1,11 @@
 """Export UI. Connection state is separate from the restore destination."""
 from datetime import datetime
 from pathlib import Path
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QDialog, QFileDialog, QListWidget, QListWidgetItem, QProgressBar, QWidget
+from PySide6.QtCore import Qt, Signal, QAbstractListModel, QModelIndex
+from PySide6.QtWidgets import QDialog, QFileDialog, QListView, QWidget
 
 from art import SEA
-from exporter import DATA_ONLY
+from exporter import DATA_ONLY, selection_packet
 from form import RestoreForm
 from ui_parts import (Dialog, ElideLabel, FIT, GROW, box, button, combo, edit, field, frame,
                       duration, label, size_text, symbol)
@@ -13,6 +13,61 @@ from ui_parts import (Dialog, ElideLabel, FIT, GROW, box, button, combo, edit, f
 CHECK = Qt.CheckState.Checked
 CLEAR = Qt.CheckState.Unchecked
 FORMATS = [('SQL 脚本', '.sql'), ('Gzip 压缩', '.sql.gz'), ('ZIP 压缩', '.zip')]
+
+
+class TableChoices(QAbstractListModel):
+    """One view, no per-table widgets. Hidden selections survive filtering."""
+    def __init__(self, names, selected, parent):
+        super().__init__(parent)
+        self.names = names
+        self.folded = [s.casefold() for s in names]
+        self.chosen = set(names)
+        if selected is not None:
+            self.chosen.intersection_update(selected)
+        self.visible = names
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.visible)
+
+    def flags(self, index):
+        return super().flags(index) | Qt.ItemFlag.ItemIsUserCheckable
+
+    def data(self, index, role):
+        if not index.isValid():
+            return None
+        name = self.visible[index.row()]
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return name
+        if role == Qt.ItemDataRole.CheckStateRole:
+            return CHECK if name in self.chosen else CLEAR
+
+    def setData(self, index, value, role):
+        if not index.isValid() or role != Qt.ItemDataRole.CheckStateRole:
+            return False
+        name = self.visible[index.row()]
+        if value in (CHECK, CHECK.value):
+            self.chosen.add(name)
+        else:
+            self.chosen.discard(name)
+        self.dataChanged.emit(index, index, [role])
+        return True
+
+    def filter(self, text):
+        term = text.strip().casefold()
+        self.beginResetModel()
+        self.visible = [s for s,key in zip(self.names,self.folded) if term in key] if term else self.names
+        self.endResetModel()
+
+    def toggle(self, checked):
+        if not self.visible:
+            return
+        if checked is None:
+            self.chosen.symmetric_difference_update(self.visible)
+        elif checked:
+            self.chosen.update(self.visible)
+        else:
+            self.chosen.difference_update(self.visible)
+        self.dataChanged.emit(self.index(0),self.index(len(self.visible)-1),[Qt.ItemDataRole.CheckStateRole])
 
 
 class TableDialog(Dialog):
@@ -27,45 +82,37 @@ class TableDialog(Dialog):
         row.addWidget(self.count,1)
         row.addWidget(button('全选可见项','link',slot=lambda:self.toggle(True)))
         row.addWidget(button('取消可见项','link',slot=lambda:self.toggle(False)))
+        row.addWidget(button('反选','link',slot=lambda:self.toggle(None)))
         self.layout_box.addLayout(row)
-        self.items = QListWidget()
+        self.items = QListView()
         self.items.setAccessibleName('导出表清单')
         self.items.setUniformItemSizes(True)
-        self.items.setStyleSheet('QListWidget{background:white;color:#183739;border:1px solid #DAE5E3;'
-                                 'border-radius:8px;padding:4px;} QListWidget::item{padding:6px;}'
-                                 'QListWidget::item:selected{background:#D9F3ED;color:#006B5E;}')
+        self.items.setStyleSheet('QListView{background:white;color:#183739;border:1px solid #DAE5E3;'
+                                 'border-radius:8px;padding:4px;} QListView::item{padding:6px;}'
+                                 'QListView::item:selected{background:#D9F3ED;color:#006B5E;}')
         self.items.setFixedHeight(min(344, max(76, self.limit-240)))
         self.layout_box.addWidget(self.items)
-        selected = set(names if selected is None else selected)
-        self.entries = []
-        for name in names:
-            item = QListWidgetItem(name)
-            item.setCheckState(CHECK if name in selected else CLEAR)
-            self.items.addItem(item)
-            self.entries.append(item)
+        self.model = TableChoices(names, selected, self)
+        self.items.setModel(self.model)
         self.yes = self.bottom('应用选择')
-        self.items.itemChanged.connect(self.update_count)
+        self.model.dataChanged.connect(self.update_count)
         self.find.textChanged.connect(self.filter)
         self.update_count()
 
     def filter(self, text):
-        for item in self.entries:
-            item.setHidden(text.casefold() not in item.text().casefold())
-
-    def toggle(self, checked):
-        self.items.blockSignals(True)
-        for item in self.entries:
-            if not item.isHidden():
-                item.setCheckState(CHECK if checked else CLEAR)
-        self.items.blockSignals(False)
+        self.model.filter(text)
         self.update_count()
 
+    def toggle(self, checked):
+        self.model.toggle(checked)
+
     def selected(self):
-        return [item.text() for item in self.entries if item.checkState()==CHECK]
+        return [s for s in self.model.names if s in self.model.chosen]
 
     def update_count(self, *_):
-        n = len(self.selected())
-        self.count.setText(f'已选 {n:,} / {len(self.entries):,} 张表')
+        n = len(self.model.chosen)
+        self.count.setText(f'已选 {n:,} / {len(self.model.names):,} 张表')
+        self.count.setToolTip(f'当前可见 {len(self.model.visible):,} 张表，筛选会保留隐藏项选择。')
         self.yes.setEnabled(n>0)
 
 
@@ -76,7 +123,7 @@ class ExportForm(RestoreForm):
 
     def __init__(self):
         super().__init__(exporting=True)
-        self.selection = None
+        self.selection = self.selection_request = None
         self.result = None
         self.in_export = False
         self.drop.hide()
@@ -118,10 +165,7 @@ class ExportForm(RestoreForm):
         self.hint = label('','muted',True)
         panel.addWidget(self.hint)
         layout.insertWidget(layout.indexOf(self.card)+1,self.output)
-        self.meter = QProgressBar()
-        self.meter.setTextVisible(False)
-        self.meter.hide()
-        layout.insertWidget(layout.indexOf(self.output)+1,self.meter)
+        self.meter = self.transfer.bar
         self.primary.hide()
         self.secondary.hide()
         footer = self.footer.layout()
@@ -144,8 +188,10 @@ class ExportForm(RestoreForm):
         self.reset_scope()
         self.content.clear()
         self.content.addItem('表结构和数据',False)
+        # Keep the data-only index stable when available.
         if self.key() in DATA_ONLY:
             self.content.addItem('仅数据',True)
+        self.content.addItem('仅表结构','ddl')
         self.alias.clear()
         self.alias_row.setVisible(self.key()=='informix' and not self.by_url.isChecked())
         self.update_hint()
@@ -158,7 +204,7 @@ class ExportForm(RestoreForm):
             self.reset_scope()
 
     def reset_scope(self):
-        self.selection = None
+        self.selection = self.selection_request = None
         self.scope.blockSignals(True)
         self.scope.setCurrentIndex(0)
         self.scope.setItemText(1, '选择指定表…')
@@ -195,6 +241,7 @@ class ExportForm(RestoreForm):
         d = TableDialog(self,names,self.selection)
         if d.exec()==QDialog.DialogCode.Accepted:
             self.selection = d.selected()
+            self.selection_request = selection_packet(names, self.selection)
             self.scope.setItemText(1,f'已选 {len(self.selection):,} 张表')
             self.scope.setCurrentIndex(1)
             self.scope.setToolTip('\n'.join(self.selection[:12])+('…' if len(self.selection)>12 else ''))
@@ -202,7 +249,9 @@ class ExportForm(RestoreForm):
         d.deleteLater()
 
     def update_hint(self,*_):
-        if self.content.currentData():
+        if self.content.currentData()=='ddl':
+            text = '仅导出受支持的表结构、主键和普通索引，不读取表数据。'
+        elif self.content.currentData() is True:
             text = '仅生成 INSERT，空表不写入文件。还原时需要结构匹配的空表。'
         else:
             text = '导出基础表、主键和普通索引，不包含视图、触发器或权限。'
@@ -237,7 +286,8 @@ class ExportForm(RestoreForm):
         self.invalidate()
 
     def settings(self):
-        return dict(file=self.path.text().strip(),tables=self.selection,data_only=bool(self.content.currentData()))
+        return dict(file=self.path.text().strip(),tables=self.selection_request,
+                    data_only=self.content.currentData() is True,structure_only=self.content.currentData()=='ddl')
 
     def do_export(self):
         if self.in_export:
@@ -255,7 +305,6 @@ class ExportForm(RestoreForm):
         if not active:
             self.in_export = False
             self.start_button.setText('开始导出')
-            self.meter.hide()
 
     def begin(self):
         self.invalidate()
@@ -263,27 +312,26 @@ class ExportForm(RestoreForm):
         self.in_export = True
         self.start_button.setText('取消导出')
         self.start_button.setEnabled(True)
-        self.meter.setRange(0,0)
-        self.meter.show()
+        self.transfer.start('connecting')
         self.state('正在连接源库…','muted','timer')
-        self.area.ensureWidgetVisible(self.meter)
 
     def progress(self,event):
         if not self.start_button.isEnabled():
             return
-        if event['stage']=='reading':
-            self.meter.setRange(0,max(1,event['tables']))
-            self.meter.setValue(event['objects'])
-            self.state(f"已完成 {event['objects']}/{event['tables']} 张表   ·   {event['rows']:,} 行   ·   "
-                       f"{event['rows_per_second']:,} 行/秒   ·   {size_text(event['bytes'])}",'muted','timer')
+        self.transfer.update_stage(event)
+        stage=event['stage']
+        if stage=='reading':
+            current=event.get('current_rows',0)
+            self.state(f"本表已读取 {current:,} 行    ·    平均 {event['rows_per_second']:,} 行/秒",'muted','timer')
+        elif stage=='publishing':
+            self.start_button.setEnabled(False)
+            self.state('校验通过，正在保存文件。','muted','timer')
         else:
-            self.meter.setRange(0,0)
-            status = {'connecting':'连接源库','checking':'核对 SQL 表名和行数',
-                      'compress':'压缩备份','check_zip':'回读压缩包并校验内容'}[event['stage']]
-            self.state(f"正在{status}…   ·   {event['rows']:,} 行   ·   {duration(event['elapsed'])}",'muted','timer')
+            hint={'connecting':'正在连接源库。','catalog':'正在核对读取范围。','ddl':'仅读取表结构。'}
+            self.state(hint.get(stage,f"已读取 {event.get('rows',0):,} 行，完成校验后保存。"),'muted','timer')
 
     def completed(self,event):
-        self.result = dict(engine=self.key(), backup=self.path.text().strip(),data_only=bool(self.content.currentData()))
+        self.result = dict(engine=self.key(), backup=self.path.text().strip(),data_only=self.content.currentData() is True)
         self.state(f"已导出 {event['tables']:,} 张表   ·   {event['rows']:,} 行   ·   "
                    f"{size_text(event['bytes'])}   ·   {duration(event['elapsed'])}",'success','ok')
         self.use_file.show()

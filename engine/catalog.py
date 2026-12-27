@@ -40,7 +40,7 @@ PROFILES = {
     "sqlserver": P("tsql", 1433, "com.microsoft.sqlserver.jdbc.SQLServerDriver", "sqlserver", "sql server", "mssql-jdbc", "SQL Server"),
     "db2": P("upper", 50000, "com.ibm.db2.jcc.DB2Driver", "db2", "db2", "jcc", "Db2"),
     "hana": P("upper", 30015, "com.sap.db.jdbc.Driver", "sap", "hana|hdb", "ngdbc", "SAP HANA"),
-    "informix": P("standard", 9088, "com.informix.jdbc.IfxDriver", "informix-sqli", "informix", "jdbc", "Informix"),
+    "informix": P("standard", 9088, "com.informix.jdbc.IfxDriver", "informix-sqli", "informix", "jdbc bson", "Informix"),
     "teradata": P("standard", 1025, "com.teradata.jdbc.TeraDriver", "teradata", "teradata", "terajdbc", "Teradata"),
     "h2": P("upper", 9092, "org.h2.Driver", "h2", "h2", "h2", "H2"),
     "derby": P("upper", 1527, "org.apache.derby.client.ClientAutoloadedDriver", "derby", "derby", "derbyclient derbyshared", "Apache Derby"),

@@ -24,6 +24,8 @@ func launch() error {
 	args := []string{python, "-I", "-S", "-B", "-X", "utf8", script}
 	if len(os.Args) == 2 && os.Args[1] == "--self-test" {
 		args = append(args, os.Args[1])
+	} else if len(os.Args) == 3 && os.Args[1] == "--update-check" {
+		args = append(args, os.Args[1:]...)
 	}
 	for _, value := range os.Environ() {
 		name, _, _ := strings.Cut(value, "=")
