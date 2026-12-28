@@ -3,10 +3,10 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QWidget, QFrame, QTableWidget, QTableWidgetItem, QAbstractItemView,
-                               QHeaderView, QDialog, QFileDialog, QCheckBox)
+                               QHeaderView, QDialog, QFileDialog, QCheckBox, QProgressBar)
 
 from catalog import PROFILES, route
-from driver_store import installed, inspect_local, recommendation, source_url, bundled
+from driver_store import installed, inspect_local, recommendation, source_url, bundled, manifest
 from dump import Stop
 from form import ORDER, NAMES, ALIASES
 from picker import matches
@@ -15,13 +15,13 @@ from ui_parts import (LEFT, VC, CENTER, TOP, box, frame, button, label, symbol, 
                       combo, rule, Dialog, notice, ElideLabel, flag, size_text)
 
 
-def display_version(key):
+def display_version(key, rows=None):
     if key == "sqlite":
         return "SQLite  ·  本机文件"
     if key == "oceanbase-mysql":
         return "PyMySQL  ·  批量装载"
     return "  +  ".join(item["source"].split(":", 1)[-1].replace(":", "  ")
-                        for item in recommendation(key))
+                        for item in (recommendation(key) if rows is None else rows))
 
 
 class DriverDialog(Dialog):
@@ -152,14 +152,15 @@ class Drivers(QWidget):
         self.search = edit("搜索数据库、别名或驱动")
         self.search.setClearButtonEnabled(True)
         self.search.addAction(icon("search"), self.search.ActionPosition.LeadingPosition)
-        self.search.textChanged.connect(self.populate)
+        self.search.setAccessibleName("搜索驱动")
+        self.search.textChanged.connect(self.filter_rows)
         self.filter = combo()
         self.filter.setAccessibleName("按本机驱动状态筛选")
         self.filter.setMinimumWidth(137)
         for name, state in [("全部类型", "all"), ("内置", "native"), ("已安装", "ready"),
                             ("待安装", "missing"), ("本地 JAR", "custom")]:
             self.filter.addItem(name, state)
-        self.filter.currentIndexChanged.connect(self.populate)
+        self.filter.currentIndexChanged.connect(self.filter_rows)
         self.start = button("检查可用驱动", "alt", "scan", self.probe_all)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.filter)
@@ -191,40 +192,85 @@ class Drivers(QWidget):
         body.addWidget(self.empty, 1)
         self.status = label("检查只加载驱动。需要连接服务器时，请在新建还原中测试连接。", "muted", True)
         layout.addWidget(card, 1)
-        layout.addWidget(self.status)
-        self.populate()
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(5)
+        self.progress.hide()
+        layout.addWidget(self.progress)
+        foot = box(h=True, s=8)
+        self.count = label("", "muted")
+        foot.addWidget(self.status, 1)
+        foot.addWidget(self.count)
+        layout.addLayout(foot)
+        self.rows = {}
+        self.rendered = None
+        self.empty.hide()
 
-    def state(self, key):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        narrow = self.width() < 650
+        self.table.setColumnHidden(2, narrow)
+        self.table.setColumnWidth(0, 160 if narrow else 182)
+        self.table.setColumnWidth(1, 88 if narrow else 97)
+        self.table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch if narrow else QHeaderView.ResizeMode.Interactive)
+        self.start.setText("停止自检" if self.active else "自检" if narrow else "检查可用驱动")
+        self.get_missing.setText("补齐" if narrow else "补齐驱动")
+        self.search.setPlaceholderText("搜索驱动" if narrow else "搜索数据库、别名或驱动")
+
+    def state(self, key, rows=None):
         if route(key) != "jdbc":
             return "native"
         if key in self.custom:
             return "custom"
-        if all(bundled(row) for row in recommendation(key)):
+        if rows is None:
+            rows = recommendation(key)
+        if all(bundled(row) for row in rows):
             return "native"
-        return "ready" if installed(key) else "missing"
+        return "ready" if installed(key, rows) else "missing"
 
     def populate(self, *_):
-        if not hasattr(self, "table"):
+        # Display metadata only. Workers independently verify jars before loading.
+        items = manifest()
+        for k in ORDER:
+            rows = recommendation(k, items)
+            meta = self.custom.get(k)
+            info = meta["class"] if meta else display_version(k, rows)
+            self.rows[k] = self.state(k, rows), info
+        missing = sum(state == "missing" for state, _ in self.rows.values())
+        self.get_missing.setVisible(missing > 0)
+        self.get_missing.setEnabled(not self.active)
+        self.get_missing.setToolTip(f"从 Maven Central 下载 {missing} 项缺少的驱动")
+        self.filter_rows()
+
+    def filter_rows(self, *_):
+        if not self.rows:
             return
         text = self.search.text().lower().strip()
-        t = self.table
-        scroll = t.verticalScrollBar().value()
-        t.setUpdatesEnabled(False)
-        t.setRowCount(0)
-        for k in ORDER:
-            p = PROFILES[k]
-            state = self.state(k)
+        visible = []
+        for k, (state, info) in self.rows.items():
             if self.filter.currentData() not in ("all", state):
                 continue
+            p = PROFILES[k]
+            if matches(text, NAMES[k], p.driver, k, p.jars, info, ALIASES.get(k, "")):
+                visible.append((k, state, info, self.results.get(k)))
+        self.count.setText(f"{len(visible)} / {len(ORDER)} 项")
+        signature = (self.active, visible)
+        if self.rendered == signature:
+            return
+        self.rendered = signature
+        t = self.table
+        scroll = t.verticalScrollBar().value() if self.active else 0
+        t.setUpdatesEnabled(False)
+        t.setRowCount(0)
+        for k, state, info, checked in visible:
+            p = PROFILES[k]
             meta = self.custom.get(k)
             title = NAMES[k]
-            info = meta["class"] if meta else display_version(k)
-            if not matches(text, title, p.driver, k, p.jars, info, ALIASES.get(k, "")):
-                continue
             row = t.rowCount()
             t.insertRow(row)
             n = QTableWidgetItem(title)
-            n.setToolTip(title)
+            n.setToolTip(title + "\n" + info)
             t.setItem(row, 0, n)
             status, look = {"native": ("内置", "badge"), "ready": ("已安装", "badge"),
                             "missing": ("待安装", "grey"), "custom": ("本地 JAR", "amber")}[state]
@@ -239,7 +285,6 @@ class Drivers(QWidget):
             actions = QWidget()
             a = box(actions, h=True, s=2)
             if state != "missing":
-                checked = self.results.get(k)
                 title = "检查中…" if self.active == k else ("通过" if checked[0] else "重试") if checked else "检查"
                 b = button(title, "link", "ok" if title == "通过" else "scan")
                 b.clicked.connect(lambda _, key=k: self.begin([key]))
@@ -256,10 +301,6 @@ class Drivers(QWidget):
         t.setVisible(bool(t.rowCount()))
         t.verticalScrollBar().setValue(scroll)
         t.setUpdatesEnabled(True)
-        missing = sum(self.state(key) == "missing" for key in ORDER)
-        self.get_missing.setVisible(missing > 0)
-        self.get_missing.setEnabled(not self.active)
-        self.get_missing.setToolTip(f"从 Maven Central 下载 {missing} 项缺少的驱动")
 
     def manage(self, key):
         if self.active or route(key) != "jdbc":
@@ -301,7 +342,8 @@ class Drivers(QWidget):
             self.status.setText("正在结束当前检查…")
             self.start.setEnabled(False)
         else:
-            self.begin([key for key in ORDER if self.state(key) != "missing"])
+            self.populate()
+            self.begin([key for key, (state, _) in self.rows.items() if state != "missing"])
 
     def begin(self, keys):
         if self.active:
@@ -309,14 +351,18 @@ class Drivers(QWidget):
         self.queue = list(keys)
         self.total = len(keys)
         self.fail = self.ticks = 0
+        self.progress.setRange(0, self.total)
+        self.progress.setValue(0)
+        self.progress.show()
         self.start.setText("停止自检")
         self.advance()
 
     def advance(self):
         if not self.queue:
+            self.progress.hide()
             self.active = None
             self.bulk = False
-            self.start.setText("检查可用驱动")
+            self.start.setText("自检" if self.width() < 650 else "检查可用驱动")
             self.start.setEnabled(True)
             self.status.setText(f"已检查 {self.ticks} 项  ·  通过 {self.ticks-self.fail} 项  ·  失败 {self.fail} 项  ·  未连接数据库")
             self.populate()
@@ -344,6 +390,7 @@ class Drivers(QWidget):
         self.results[key] = (bool(good), msg.get("version", ""))
         self.fail += int(not good)
         self.ticks += 1
+        self.progress.setValue(self.ticks)
         self.advance()
         if not good and self.total == 1:
             notice(self.window(), "驱动尚未就绪", msg.get("reason", "请检查版本、类名与依赖。"), True)

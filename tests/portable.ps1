@@ -128,6 +128,9 @@ try {
         }
         & $python -I -S -B -X utf8 tests/ui_trial.py $image --tcp
         if ($LASTEXITCODE) {throw 'Isolated user interface test failed'}
+        & $python -I -S -B -X utf8 tests/history_trial.py $image
+        if ($LASTEXITCODE) {throw 'Protected history and connection UX tests failed'}
+        $output.historyTests=$true
         & $python -I -S -B -X utf8 tests/update_trial.py $image
         if ($LASTEXITCODE) {throw 'Update dialog test failed'}
         $output.updateDialog=$true

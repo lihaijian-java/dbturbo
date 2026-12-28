@@ -124,6 +124,7 @@ class ExportForm(RestoreForm):
     def __init__(self):
         super().__init__(exporting=True)
         self.selection = self.selection_request = None
+        self.selection_source = None
         self.result = None
         self.in_export = False
         self.drop.hide()
@@ -148,6 +149,7 @@ class ExportForm(RestoreForm):
         self.scope.addItem('全部普通表', 'all')
         self.scope.addItem('选择指定表…','selected')
         self.scope.currentIndexChanged.connect(self.scope_changed)
+        self.scope.activated.connect(self.scope_activated)
         self.content = combo()
         self.format = combo()
         for text,suffix in FORMATS:
@@ -185,13 +187,16 @@ class ExportForm(RestoreForm):
             self.state('仅读取源表，导出完成后自动校验。')
 
     def reset_options(self,*_):
-        self.reset_scope()
+        self.reset_scope(pending=self.scope.currentIndex()==1)
+        content=self.content.currentData()
         self.content.clear()
         self.content.addItem('表结构和数据',False)
         # Keep the data-only index stable when available.
         if self.key() in DATA_ONLY:
             self.content.addItem('仅数据',True)
         self.content.addItem('仅表结构','ddl')
+        if content is not None and self.content.findData(content)>=0:
+            self.content.setCurrentIndex(self.content.findData(content))
         self.alias.clear()
         self.alias_row.setVisible(self.key()=='informix' and not self.by_url.isChecked())
         self.update_hint()
@@ -201,16 +206,30 @@ class ExportForm(RestoreForm):
         super().switch_input(active)
         if hasattr(self,'alias_row'):
             self.alias_row.setVisible(self.key()=='informix' and not active)
-            self.reset_scope()
+            self.check_selection()
 
-    def reset_scope(self):
-        self.selection = self.selection_request = None
+    def reset_scope(self,pending=False):
+        self.selection = self.selection_request = self.selection_source = None
         self.scope.blockSignals(True)
-        self.scope.setCurrentIndex(0)
-        self.scope.setItemText(1, '选择指定表…')
+        self.scope.setCurrentIndex(1 if pending else 0)
+        self.scope.setItemText(1, '请重新选择表…' if pending else '选择指定表…')
         self.scope.blockSignals(False)
-        self.scope.setToolTip('默认导出当前账号可见的全部普通表。')
+        self.scope.setToolTip('源连接已修改，请重新选择表。' if pending else '默认导出当前账号可见的全部普通表。')
+        self.pick_tables.setText('重新选择表' if pending else '选择表')
         self.invalidate()
+
+    def source_identity(self):
+        values=self.values()
+        return tuple(values.get(k) for k in ('engine','host','port','database','schema','user','server'))
+
+    def needs_selection(self):
+        return self.scope.currentIndex()==1 and (
+            not self.selection or self.selection_source!=self.source_identity())
+
+    def check_selection(self):
+        if self.needs_selection():
+            self.reset_scope(pending=True)
+        else:self.invalidate()
 
     def invalidate(self,*_):
         self.result = None
@@ -220,7 +239,7 @@ class ExportForm(RestoreForm):
     def target_changed(self,field_name):
         super().target_changed(field_name)
         if not self.freeze and hasattr(self,'scope'):
-            self.reset_scope()
+            self.check_selection()
 
     def values(self):
         values = super().values()
@@ -231,17 +250,19 @@ class ExportForm(RestoreForm):
     def scope_changed(self,*_):
         if self.scope.currentIndex()==0:
             self.reset_scope()
-        elif self.selection is None:
-            self.scope.blockSignals(True)
-            self.scope.setCurrentIndex(0)
-            self.scope.blockSignals(False)
-            self.request.emit('tables')
+        elif not self.selection:
+            self.reset_scope(pending=True)
+
+    def scope_activated(self,index):
+        if index==1:self.request.emit('tables')
 
     def select(self,names):
         d = TableDialog(self,names,self.selection)
         if d.exec()==QDialog.DialogCode.Accepted:
             self.selection = d.selected()
             self.selection_request = selection_packet(names, self.selection)
+            self.selection_source = self.source_identity()
+            self.pick_tables.setText('调整选择')
             self.scope.setItemText(1,f'已选 {len(self.selection):,} 张表')
             self.scope.setCurrentIndex(1)
             self.scope.setToolTip('\n'.join(self.selection[:12])+('…' if len(self.selection)>12 else ''))

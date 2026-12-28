@@ -49,8 +49,9 @@ def artifact_path(item):
     return target
 
 
-def artifacts(stems):
-    items = manifest()
+def artifacts(stems, items=None):
+    if items is None:
+        items = manifest()
     selected = []
     for stem in stems.split():
         names = [n for n in items if re.fullmatch(re.escape(stem) + r"-[0-9][\w.-]*\.jar", n)]
@@ -59,16 +60,19 @@ def artifacts(stems):
     return selected
 
 
-def recommendation(key):
+def recommendation(key, items=None):
     from catalog import PROFILES, route
-    return artifacts(PROFILES[key].jars) if route(key) == "jdbc" else []
+    return artifacts(PROFILES[key].jars, items) if route(key) == "jdbc" else []
 
 
-def installed(key):
+def installed(key, rows=None):
     # A cheap hint for the table. Actual loads always verify bytes.
     try:
-        return all(artifact_path(row).is_file() and artifact_path(row).stat().st_size == row["size"]
-                   for row in recommendation(key))
+        for row in recommendation(key) if rows is None else rows:
+            path = artifact_path(row)
+            if not path.is_file() or path.stat().st_size != row['size']:
+                return False
+        return True
     except (OSError, Stop):
         return False
 

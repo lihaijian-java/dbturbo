@@ -10,7 +10,6 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from dump import require,Stop
-from job import Journal
 import stage_progress
 from privacy import SETTINGS,alias_path,read_profile,write_profile,sanitize,receipt
 
@@ -129,6 +128,7 @@ def arguments(action,v,job,digest=None):
 
 
 def work(alias,action,v,secret,prepared=None):
+    from job import Journal
     from restore import main, options
     current = {**v, "backup": str(prepared)} if prepared else v
     require(action in ("preflight","restore","resume","verify") and not set(v)-SETTINGS,"Invalid job parameters")

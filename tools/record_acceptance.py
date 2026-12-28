@@ -1,14 +1,28 @@
 """Only copy acceptance records that are bound to the actual released EXE."""
-import json,shutil,zipfile
+import json,re,shutil,zipfile
 from pathlib import Path
 from package_checks import payload
 from stage import RELEASE,VERSION,B,ROOT,digest,ALL_DRIVERS,FLAVOR,BUNDLED,PINS
+
+def copy_benchmarks(docs, release, version):
+    """A patch may cite timings from a previous release of the same engine."""
+    report=(docs/'性能对照.md').read_text(encoding='utf-8')
+    files=set(re.findall(r'\]\(benchmarks/([0-9]+\.[0-9]+\.[0-9]+\.json)\)',report))
+    if (docs/'benchmarks'/f'{version}.json').is_file():
+        files.add(f'{version}.json')
+    for name in sorted(files):
+        src=docs/'benchmarks'/name
+        dst=release/'benchmarks'/name
+        if not src.is_file() or src.resolve()!=src or dst.resolve()!=dst:
+            raise RuntimeError('Invalid benchmark file: '+name)
+        dst.parent.mkdir(exist_ok=True)
+        shutil.copyfile(src,dst)
 
 def save():
     raw=json.loads((B/'portable-report.json').read_text(encoding='utf-8-sig'))
     exe=RELEASE/'DBTurbo-windows-x64.exe'
     if raw['sha256'].lower()!=digest(exe):raise RuntimeError('Stale Windows report')
-    fields=('selftest','repeat','window','databaseTests','exportTests','updateDialog','updateProbe','invalidCache','dropdowns','demo')
+    fields=('selftest','repeat','window','databaseTests','historyTests','exportTests','updateDialog','updateProbe','invalidCache','dropdowns','demo')
     if any(raw.get(f) is not True for f in fields):raise RuntimeError('Incomplete Windows validation')
     check=raw['report']
     if check['version']!=VERSION or check['status']!='passed' or len(check['probes'])!=28 or not all(check['probes'].values()):
@@ -36,10 +50,7 @@ def save():
     (RELEASE/'Windows验收.json').write_text(json.dumps(clean,indent=2)+'\n',encoding='utf-8')
     for name in ('验收记录.md','性能对照.md','构建和发布.md'):
         shutil.copyfile(ROOT/'docs'/name,RELEASE/name)
-    metrics=Path('benchmarks')/f'{VERSION}.json'
-    if (ROOT/'docs'/metrics).is_file():
-        (RELEASE/metrics.parent).mkdir(exist_ok=True)
-        shutil.copyfile(ROOT/'docs'/metrics,RELEASE/metrics)
+    copy_benchmarks(ROOT/'docs', RELEASE, VERSION)
     for frame,label in (
         ('remaining','还原进度'),('completed','还原完成'),
         ('analysis','文件分析'),
@@ -47,6 +58,7 @@ def save():
         ('preflight','目标库预检'),
         ('zip-check','导出校验'),
         ('update','检查更新'),
+        ('history-many','任务记录'),('history-trash','回收站'),
     ):
         shutil.copyfile(B/f'review/{frame}.png',RELEASE/f'{label}.png')
     print('PASS',VERSION,'release manifest and all Windows checks',clean['sha256'][:16])

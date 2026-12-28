@@ -8,13 +8,9 @@ from stage_progress import observe, Cancelled as CheckCancelled
 from backups import classify, prepare
 from driver_store import install, use_local
 from dump import Stop, require
-from catalog import PROFILES,route
-from restore import options,main,VALIDATED
-from connections import JDBC, SQLite, endpoint, probe
-from ob import DB
+from catalog import PROFILES,route,VALIDATED
 from write_budget import connection_lost
-from privacy import SETTINGS, alias_path, read_profile, atomic, seal, unseal, history, receipt
-from job import Journal
+from privacy import SETTINGS, alias_path, atomic, seal, receipt
 import local_worker as engine
 
 RUNNABLE=[key for key in PROFILES if route(key) in ('ob-fast','jdbc','sqlite3')]
@@ -112,25 +108,8 @@ def short_error(exc, *, engine_key=None):
 
 
 def jobs():
-    items=[]
-    for p in history(ALIAS):
-        try:
-            state=Journal(p,private=True)
-            data=state.read(state.file)
-            names=data['order']
-            config=read_profile(ALIAS,p.name)
-            note=p/'status.bin'
-            detail=unseal(note.read_bytes()) if note.is_file() and note.resolve()==note else {}
-            kind=data['bind'].get('engine','oceanbase-mysql')
-            phase=detail.get('state','ready' if data.get('complete') else 'interrupted')
-            if phase=='verified' and not data.get('complete'):phase='interrupted'
-            items.append(dict(id=p.name,config=config,kind=kind,phase=phase,
-                    rows=data['rows'],tables=len(names),stamp=max(state.file.stat().st_mtime,
-                    note.stat().st_mtime if note.is_file() else 0),complete=data.get('complete',False)))
-        except Exception:
-            items.append(dict(id=p.name,config={},kind='',phase='locked',rows=0,tables=0,
-                              stamp=(p/'job.json').stat().st_mtime,complete=False))
-    return items
+    from task_store import records
+    return records()
 
 
 def validate_form(v,action):
@@ -164,6 +143,7 @@ def validate_form(v,action):
 
 
 def describe(v):
+    from restore import main
     fields=['plan',v['backup'],'--engine',v['engine']]
     # OceanBase qualifies view definitions for the target during parsing.
     target=v.get('database') or ''
@@ -186,6 +166,7 @@ def describe(v):
 
 
 def connection_args(v):
+    from restore import options
     args=['preflight',v.get('backup') or 'connection-check.sql','--engine',v['engine'],'--database',v['database']]
     for k in ('host','port','user','schema','server','ssl_ca'):
         if v.get(k):args+=['--'+k.replace('_','-'),v[k]]
@@ -195,6 +176,8 @@ def connection_args(v):
 
 
 def connect(v,secret):
+    from connections import JDBC, SQLite, endpoint
+    from ob import DB
     a=connection_args(v)
     if a.engine=='sqlite':db=SQLite(a)
     else:
@@ -251,6 +234,8 @@ def process(payload):
 
 
 def _process(payload):
+    from job import Journal
+    from connections import probe
     action=payload.get('action')
     if action in ('probe','install'):
         key=payload['engine']

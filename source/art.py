@@ -34,6 +34,8 @@ GLYPHS={
  'hidden':'<path d="m3 3 18 18M16.4 18A10 10 0 0 1 12 19C5.7 19 2 12 2 12a19 19 0 0 1 4.2-4.9M10 5.2A11 11 0 0 1 12 5c6.3 0 10 7 10 7s-.9 1.6-2.6 3.4M9.9 9.9A3 3 0 0 0 14 14"/>',
  'plus':'<path d="M12 4v16M4 12h16"/>',
  'close':'<path d="m6 6 12 12M18 6 6 18"/>',
+ 'trash':'<path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/>',
+ 'copy':'<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1"/>',
  'refresh':'<path d="M4 11a8 8 0 0 1 14-4l2 3M20 4v6h-6M20 13A8 8 0 0 1 6 17l-2-3M4 20v-6h6"/>',
  'play':'<path d="M7 4 20 12 7 20Z"/>',
  'pause':'<path d="M8 5v14M16 5v14" stroke-width="3"/>',

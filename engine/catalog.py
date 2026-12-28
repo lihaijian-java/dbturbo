@@ -3,6 +3,9 @@ from dataclasses import dataclass
 from driver_store import pinned_jars
 from dump import require
 
+# Add an engine here only after an integration run against that engine.
+VALIDATED = {"oceanbase-mysql","sqlite","h2","derby","mysql","mariadb","tdsql","postgresql","opengauss","sqlserver","oracle","dm"}
+
 
 @dataclass(frozen=True)
 class Profile:

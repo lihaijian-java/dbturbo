@@ -75,13 +75,17 @@ QPushButton[role="soft"]{color:#0D6F62;background:#E5F4F0;border:1px solid #E5F4
 QPushButton[role="soft"]:hover{background:#D2EEE6;border-color:#B3E7DA;}
 QPushButton[role="link"]{color:#08786B;background:transparent;border:1px solid transparent;font-size:13px;min-height:29px;padding:0 6px;}
 QPushButton[role="link"]:hover,QPushButton[role="link"]:focus {background:#E5F5EE;}
+QPushButton[role="danger"]{color:#AD3C28;background:transparent;border:1px solid transparent;font-size:13px;min-height:29px;padding:0 6px;}
+QPushButton[role="danger"]:hover,QPushButton[role="danger"]:focus{background:#FFF0EC;border-color:#F0CAC1;}
+QPushButton[role="delete"]{color:white;background:#AA3925;border:1px solid #9F3522;font-weight:600;padding:0 18px;min-height:40px;}
+QPushButton[role="delete"]:hover,QPushButton[role="delete"]:focus{background:#902E1C;border-color:#902E1C;}
 QPushButton[role="nav"]{background:transparent;color:#C5DAD9;border:none;border-radius:8px;text-align:left;padding:0 15px;min-height:44px;font-size:15px;font-weight:500;}
 QPushButton[role="nav"]:hover{background:#204A4B;color:white;}
 QPushButton[role="nav"]:checked{color:white;background:#14685F;font-weight:600;}
 QPushButton[role="nav"]:focus{border:1px solid #65BFB0;}
 QPushButton[role="strip"] {background:white;border:1px solid #DBE4E3;border-radius:11px;text-align:left;min-height:48px;font-size:14px;padding:0 18px;}
 QPushButton[role="strip"]:hover{border:1px solid #7FBEB1;background:#FAFFFC;}
-QPushButton:disabled,QPushButton[role="main"]:disabled,QPushButton[role="alt"]:disabled,QPushButton[role="link"]:disabled,QPushButton[role="soft"]:disabled {background:#EDF2F2;border-color:#E5EDEC;color:#8A9E9D;}
+QPushButton:disabled,QPushButton[role="danger"]:disabled,QPushButton[role="main"]:disabled,QPushButton[role="alt"]:disabled,QPushButton[role="link"]:disabled,QPushButton[role="soft"]:disabled {background:#EDF2F2;border-color:#E5EDEC;color:#8A9E9D;}
 QPushButton[role="nav"]:disabled,QPushButton[role="version"]:disabled {background:transparent;color:#89ABA6;border-color:transparent;}
 QToolButton{background:transparent;border:none;border-radius:6px;padding:3px;}
 QToolButton:hover{background:#DBF1EB;}

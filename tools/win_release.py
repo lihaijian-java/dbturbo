@@ -139,6 +139,8 @@ def make():
     resource(helper,update=True)
     inspect_win(B/'win',strict=True)
     key=make_payload()
+    subprocess.run([str(B/'go/bin/go.exe'),'test','-buildvcs=false','-count=1','.'],
+                   cwd=LAUNCH,check=True,env=env)
     flags='-s -w -buildid= -H=windowsgui -X main.version='+VERSION+' -X main.indexHash='+key
     subprocess.run([str(B/'go/bin/go.exe'),'build','-buildvcs=false','-trimpath','-ldflags',flags,'-o',str(exe),'.'],
                    check=True,cwd=LAUNCH,env=env)

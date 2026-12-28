@@ -5,72 +5,14 @@ import time
 from datetime import datetime,timedelta
 from PySide6.QtCore import Qt,QTimer,Signal,QSize,QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QWidget,QFrame,QLabel,QProgressBar,QTableWidget,QTableWidgetItem,QTextBrowser,
+from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QProgressBar,QTableWidget,QTableWidgetItem,QTextBrowser,
                               QAbstractItemView,QHeaderView,QSizePolicy,QHBoxLayout,QCheckBox)
 import runtime
 from form import NAMES
 from art import SEA,SECOND,icon,glyph
 from ui_parts import (TOP,LEFT,CENTER,RIGHT,VC,HAND,GROW,FIT,frame,box,scroll,field,edit,combo,rule,Dialog,
                       label,button,symbol,ElideLabel,flag,notice,duration,size_text)
-from engine_bridge import jobs
 from transfer_ui import describe_stage, ratio
-
-
-class History(QWidget):
-    chosen=Signal(object)
-    create=Signal()
-    def __init__(self):
-        super().__init__()
-        l=box(self)
-        self.area,self.body=scroll()
-        l.addWidget(self.area)
-    def refresh(self):
-        while self.body.count():
-            a=self.body.takeAt(0)
-            if a.widget():a.widget().deleteLater()
-        try:entries=jobs()
-        except Exception:
-            entries=None
-        if not entries:
-            card,l=frame('card',m=(25,55,25,55),s=14)
-            l.setAlignment(CENTER)
-            l.addWidget(symbol('past',SEA,44),0,CENTER)
-            l.addWidget(label('暂无还原任务' if entries==[] else '无法读取历史任务','heading'),0,CENTER)
-            l.addWidget(label('开始写入后会在本机创建断点，预检和取消不会生成任务。' if entries==[]
-                 else '请检查本机账户和加密存储权限。','muted',True),0,CENTER)
-            l.addSpacing(5)
-            l.addWidget(button('新建还原','main','plus',self.create.emit),0,CENTER)
-            self.body.addWidget(card)
-        else:
-            self.body.addWidget(label(f'共 {len(entries)} 个本机任务    ·    续跑和复核需要原备份文件','muted'))
-            for item in entries:
-                card,l=frame('card',m=(20,17,20,16),s=11)
-                card.setSizePolicy(GROW,FIT)
-                v=item['config'];status=item['phase']
-                summary={'verified':('已复核','badge'),'paused':('已暂停','amber'),
-                    'locked':('不可读取','grey'),'failed':('需检查','amber'),
-                    'interrupted':('待续跑','amber'),'ready':('待复核','grey')}
-                title,look=summary.get(status,('待检查','grey'))
-                row=box(h=True,s=10)
-                row.addWidget(symbol('db',SEA,20))
-                row.addWidget(label(NAMES.get(item['kind'],'加密记录'),'heading'))
-                row.addWidget(label(title,look))
-                row.addStretch()
-                row.addWidget(label(datetime.fromtimestamp(item['stamp']).strftime('%Y-%m-%d  %H:%M'),'muted'))
-                l.addLayout(row)
-                info=box(h=True,s=12)
-                desc=box(s=6)
-                backup=Path(v.get('backup','')).name
-                desc.addWidget(ElideLabel((backup+'    →    '+v.get('database','')) if backup else '连接与文件信息未保存','body'))
-                desc.addWidget(label(f"{item['tables']:,} 个对象    ·    {item['rows']:,} 行    ·    {item['id'][:8]}",'muted'))
-                info.addLayout(desc,1)
-                if status!='locked':
-                    open_btn=button('复核任务' if item['complete'] else '继续任务','alt','refresh' if item['complete'] else 'play')
-                    open_btn.clicked.connect(lambda _,it=item:self.chosen.emit(it))
-                    info.addWidget(open_btn)
-                l.addLayout(info)
-                self.body.addWidget(card)
-        self.body.addStretch()
 
 
 class Live(QWidget):
@@ -123,7 +65,14 @@ class Live(QWidget):
         l.addWidget(lead)
         self.flow=[]
         flowcard,flow=frame('card',m=(24,20,24,22),s=14)
-        flow.addWidget(label('执行步骤','heading'))
+        row=box(h=True,s=10)
+        row.addWidget(label('执行步骤','heading'),1)
+        self.copy=button('复制进度','link','copy',self.copy_status)
+        self.copy.setToolTip('只复制步骤、耗时和统计数值，不含连接、文件路径或错误详情。')
+        self.copied=QTimer(self);self.copied.setSingleShot(True)
+        self.copied.timeout.connect(lambda:self.copy.setText('复制进度'))
+        row.addWidget(self.copy)
+        flow.addLayout(row)
         for i,name in enumerate(('检查 SQL 与目标环境','核对写入范围','还原与检查点','独立复核')):
             h=box(h=True,s=10)
             badge=symbol('timer','#90A2A4',18);text=label(name,'body');status=label('等待','muted')
@@ -146,6 +95,15 @@ class Live(QWidget):
         for btn in (self.history,self.stop,self.back):f.addWidget(btn)
         root.addWidget(foot)
         self.clock=QTimer(self);self.clock.setInterval(500);self.clock.timeout.connect(self.tick)
+    def copy_status(self):
+        lines=['DBTurbo  '+runtime.app_version()+'    '+self.elapsed.text()]
+        lines.extend(step.text()+'  '+status.text() for _,step,status in self.flow)
+        if not self.readouts.isHidden():
+            lines.extend(c.text()+'  '+m.text() for c,m in zip(self.captions,self.metrics) if m.text()!='—')
+        QApplication.clipboard().setText('\n'.join(lines))
+        self.copy.setText('已复制')
+        self.copied.start(1600)
+
     def tick(self):
         now=time.monotonic()
         self.elapsed.setText(duration(now-self.start_time))
@@ -467,15 +425,27 @@ class Help(QWidget):
     def __init__(self):
         super().__init__()
         root=box(self)
-        area,l=scroll();root.addWidget(area)
+        tools=box(h=True,m=(28,0,28,12),s=12)
+        self.search=edit('搜索帮助，例如「续跑」「专网」「驱动」')
+        self.search.setAccessibleName('搜索帮助')
+        self.search.setClearButtonEnabled(True)
+        self.search.addAction(icon('search'),self.search.ActionPosition.LeadingPosition)
+        tools.addWidget(self.search,1)
+        self.count=label('','muted')
+        tools.addWidget(self.count)
+        root.addLayout(tools)
+        self.area,l=scroll();root.addWidget(self.area)
+        self.sections=[]
         cards=[
           ('upload','快速导出','建议使用只读账号。可按表名筛选和反选，导出基础表结构和数据，或只导出表结构。支持的库还能只导出数据。请暂停源库写入。导出文件不含存储过程、权限、触发器和完整约束，压缩文件未加密。'),
           ('file','选择可信备份','支持单库 UTF-8 SQL、Gzip 与单脚本 ZIP。压缩包会在本机临时展开。预检后点「表清单」查看各表的行数和计划操作。Oracle Data Pump 的 DMP 使用 impdp，SQL Server 的 BAK 使用 SSMS，PostgreSQL 专用归档使用 pg_restore。'),
-          ('shield','保护业务数据','仅使用必要权限的业务账号。口令通过本机匿名管道交给当次工作进程，不写入连接记录。勾选受信专网不会自动加密连接。远程访问应核验证书或使用可信隧道。开始前核对磁盘、事务日志、账号权限、目标写入和回退方案。'),
+          ('shield','选择连接保护','本机回环限 localhost 和 127.0.0.1。远程访问请验证 TLS 证书，或核实受信专网或安全隧道。专网选项不会自动加密。同一主机和端口下可以修改库名、用户或文件，切换服务器或重新载入任务请重新核对。密码只交给本机工作进程，不写入记录。'),
           ('tune','接管已有还原','先确认之前的写入已停止。用“还原选项”精确指定已完成的保留表或分界表。只有 OceanBase MySQL 支持重建指定同名表。旧表和暂存表会占用额外空间。预检通过仅表示已完成检查，实际写入仍需足够权限与资源。'),
           ('past','暂停、续跑和复核','安全暂停会等到已记录的提交边界。通过任务记录重新选择原任务。保持文件、数据库、模式、用户和表策略一致。遇到提交状态不明确、结构或数据变化，程序会停止，请先核对现场。切勿手动修改断点。'),
+          ('trash','清理任务记录','支持按文件名、库名或任务 ID 搜索。清理已复核只处理当前筛选结果中的已复核任务。单条移除也会保留断点，先从回收站恢复再续跑。永久删除将移除本机记录和断点，原备份与数据库不受影响。'),
           ('chip','管理驱动','驱动中心可获取推荐版本，或选择可信的本地 JAR 和依赖。驱动能读取连接信息，请核对厂商与文件摘要。自检不连接数据库。'),
-          ('refresh','更新客户端','客户端运行且空闲时，每 24 小时向 GitHub 查询一次公开正式版。签名通过后下载，文件核验成功后在窗口内提醒。点「安装并重启」才会替换程序，保留旧版备份。可以关闭自动下载，改用左下角手动检查。')]
+          ('refresh','更新客户端','客户端运行且空闲时，每 24 小时向 GitHub 查询一次公开正式版。签名通过后下载，文件核验成功后在窗口内提醒。点「安装并重启」才会替换程序，保留旧版备份。可以关闭自动下载，改用左下角手动检查。'),
+          ('search','常用快捷键','Ctrl + O 选择备份或导出位置，Ctrl + N 新建还原，Ctrl + F 搜索任务、驱动和帮助。macOS 使用 Command 键。按 F1 打开帮助，F5 刷新任务或驱动列表。')]
         for sym,title,desc in cards:
             card,b=frame('card',m=(20,16,20,18),s=9)
             line=box(h=True,s=9);line.addWidget(symbol(sym,SEA,18));line.addWidget(label(title,'strong'),1)
@@ -486,6 +456,11 @@ class Help(QWidget):
                 self.daily=QCheckBox('每天自动检查并下载更新')
                 b.addWidget(self.daily)
             l.addWidget(card)
+            self.sections.append((card,(title+' '+desc).casefold()))
+        self.empty=label('暂无匹配的帮助主题，请换一个关键词。','muted',True)
+        l.addWidget(self.empty)
+        self.search.textChanged.connect(self.find_topics)
+        self.find_topics('')
         about,a=frame('quiet',m=(12,4,12,10),s=8)
         a.addWidget(label(f'{runtime.WINDOW_TITLE}   {runtime.app_version()}     ·     Python 3.11   /   OpenJDK 21   /   Qt 6','muted',True))
         btns=box(h=True,s=8)
@@ -497,6 +472,17 @@ class Help(QWidget):
         btns.addStretch()
         a.addLayout(btns);l.addWidget(about)
         l.addStretch()
+    def find_topics(self,text):
+        query=text.strip().casefold()
+        count=0
+        for card,keywords in self.sections:
+            matched=all(token in keywords for token in query.split())
+            card.setVisible(matched)
+            count+=matched
+        self.count.setText(f'{count} / {len(self.sections)} 个主题')
+        self.empty.setVisible(not count)
+        self.area.verticalScrollBar().setValue(0)
+
     def reader(self,name):
         files={'使用说明.md':'使用说明','THIRD_PARTY.md':'第三方组件说明',
                'LGPL-3.0.txt':'LGPL 3.0','GPL-3.0.txt':'GPL 3.0','Go-LICENSE.txt':'Go 许可'}

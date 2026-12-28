@@ -7,12 +7,11 @@ from PySide6.QtWidgets import QFrame,QWidget,QLabel,QLineEdit,QGridLayout,QFileD
 from ui_parts import (LEFT,TOP,CENTER,RIGHT,VC,PLAIN,HAND,FIT,GROW,button,box,frame,field,rule,
                       edit,combo,symbol,label,notice,Dialog,ElideLabel,scroll,flag,size_text)
 from art import SEA,INK,SECOND,glyph,icon
-from catalog import PROFILES
+from catalog import PROFILES, VALIDATED
 from backups import classify, FILTERS, FORMATS
 from connection_url import parse_url, example, has_credentials, AUTH_HINT
 from dump import Stop
 import runtime
-from restore import VALIDATED
 from engine_bridge import RUNNABLE,TLS_ENGINES
 from transfer_ui import TransferStrip, show_review
 
@@ -71,14 +70,14 @@ class FileDrop(QFrame):
 
     def choose(self,name):
         try:
-            classify(name)
+            fmt=classify(name)
         except (Stop, OSError) as exc:
             hint=str(exc) if isinstance(exc,Stop) else '请检查文件路径和读取权限。'
             notice(self,'无法使用这个备份',hint,True)
             return False
-        self.set_file(name)
+        self.set_file(name,fmt=fmt)
         return True
-    def set_file(self,name,notify=True):
+    def set_file(self,name,notify=True,fmt=None):
         self.path=name
         flag(self,'filled',bool(name))
         self.badge.setPixmap(glyph('file' if name else 'upload',SEA,26))
@@ -87,6 +86,19 @@ class FileDrop(QFrame):
         self.browse.setText('重新选择' if name else '选择备份')
         self.inspect.setVisible(bool(name))
         self.demo.setVisible(not name)
+        # Never open a remembered backup while constructing the window. A stale
+        # removable drive or a disconnected share may block for several seconds.
+        self.file_info='UTF-8 SQL  ·  .sql.gz  ·  单脚本 ZIP'
+        if name:
+            path=Path(name)
+            self.file_info=f'已载入路径，预检时核对文件    ·    {path.parent}'
+            if notify:
+                try:
+                    fmt=fmt or classify(path)
+                    info='在本机临时解压，用完清除' if fmt!='sql' else str(path.parent)
+                    self.file_info=f'{FORMATS[fmt]}    ·    {size_text(path.stat().st_size)}    ·    {info}'
+                except Stop as exc:self.file_info=str(exc)
+                except OSError:self.file_info='原文件不可用，请重新选择备份。'
         self.reset_info()
         if notify:self.changed.emit(name)
     def clear_preview(self):
@@ -95,17 +107,7 @@ class FileDrop(QFrame):
         self.details.hide()
     def reset_info(self):
         self.clear_preview()
-        if not self.path:
-            self.subtitle.display('UTF-8 SQL  ·  .sql.gz  ·  单脚本 ZIP')
-            return
-        try:
-            path=Path(self.path)
-            size=path.stat().st_size
-            fmt=classify(path)
-            info='在本机临时解压，用完清除' if fmt!='sql' else str(path.parent)
-            self.subtitle.display(f'{FORMATS[fmt]}    ·    {size_text(size)}    ·    {info}')
-        except Stop as exc:self.subtitle.display(str(exc))
-        except OSError:self.subtitle.display('原文件不可用，请重新选择备份。')
+        self.subtitle.display(self.file_info)
     def counts(self,event,entries=()):
         t=event.get('tables',0);r=event.get('rows',0);v=event.get('views',0)
         self.entries=entries
@@ -213,6 +215,7 @@ class RestoreForm(QWidget):
         self.mode='new'
         self._busy=False
         self._last_key=None
+        self._choice_for=self._choice=None
         main=box(self)
         self.area,layout=scroll()
         main.addWidget(self.area,1)
@@ -303,8 +306,10 @@ class RestoreForm(QWidget):
         sq.addLayout(sqbar);l.addWidget(self.sqlite)
         self.conn=combo()
         self.conn.setAccessibleName('连接保护')
+        self.conn.setPlaceholderText('请选择连接保护方式')
         self.conn.currentIndexChanged.connect(self.protection_changed)
         self.security=field('连接保护',self.conn)
+        self.security.setMinimumWidth(231)
         self.file_ca=QWidget()
         ca=box(self.file_ca,s=6);ca.addWidget(label('CA 证书','label'))
         carow=box(h=True,s=7)
@@ -358,6 +363,8 @@ class RestoreForm(QWidget):
         main.addWidget(self.footer)
         for k in ('host','port','database','user','schema'):
             self.inputs[k].textEdited.connect(lambda _,name=k:self.target_changed(name))
+        for k in ('host','port'):
+            self.inputs[k].textChanged.connect(self.address_changed)
         self.sqlite_path.textEdited.connect(lambda _:self.target_changed('sqlite'))
         self.inputs['password'].textEdited.connect(self.hide_connection)
         self.inputs['ssl_ca'].textEdited.connect(self.hide_connection)
@@ -416,8 +423,10 @@ class RestoreForm(QWidget):
         self.url_error=''
         if active:
             self.url.setPlaceholderText(example(self.key()))
-            self.url.setText('')
-            self.url_changed('')
+            self.clear_secret()
+            self.url_error='请输入连接 URL，或返回分项填写。'
+            flag(self.url_hint,'look','muted')
+            self.url_hint.display('输入 URL 后会更新连接。返回分项填写可继续编辑原地址。')
             self.url.setFocus()
         else:
             self.url.setText('')
@@ -427,11 +436,9 @@ class RestoreForm(QWidget):
     def url_changed(self,text):
         if not self.by_url.isChecked():return
         self.clear_secret()
-        self.target_changed('host')
-        self.inputs['ssl_ca'].clear()
         self.inputs['schema'].setReadOnly(False)
+        self.inputs['database'].setReadOnly(True)
         self.conn.setEnabled(True)
-        self.conn.setCurrentIndex(0)
         for field_name in ('host','port','database'):
             self.inputs[field_name].clear()
         self.extra.pop('server',None)
@@ -440,13 +447,19 @@ class RestoreForm(QWidget):
         self.url_error='请输入连接 URL。'
         flag(self.url_hint,'look','muted')
         self.url_hint.display('粘贴不含账号与密码的 URL，自动识别主机、端口和数据库。')
-        if not text:return
+        if not text:
+            self.sync_protection()
+            self.target_changed('url')
+            return
         try:
             if has_credentials(text):
+                self._choice_for=self._choice=None
                 self.url.setText('')
                 raise Stop(AUTH_HINT)
             values=parse_url(k,text)
         except Stop as exc:
+            self.sync_protection()
+            self.target_changed('url')
             self.url_error=str(exc)
             flag(self.url_hint,'look','warning')
             self.url_hint.display(self.url_error)
@@ -457,9 +470,9 @@ class RestoreForm(QWidget):
         self.inputs['database'].setReadOnly(bool(values.get('database')))
         self.inputs['schema'].setReadOnly(bool(values.get('schema')))
         if values.get('server'):self.extra['server']=values['server']
-        if values.get('tls'):
-            self.conn.setCurrentIndex(self.conn.findData('tls'))
-            self.conn.setEnabled(False)
+        self.sync_protection('tls' if values.get('tls') else None)
+        self.conn.setEnabled(not values.get('tls'))
+        self.target_changed('url')
         flag(self.url_hint,'look','success')
         where=values['database'] or '请填写当前模式'
         self.url_hint.display(f"已识别    {values['host']}  ·  {values['port']}  /  {where}")
@@ -478,7 +491,7 @@ class RestoreForm(QWidget):
         if self.drop.entries:self.drop.reset_info()
         if field in ('user','host','port','database','schema'):
             self.clear_secret()
-        if self.conn.currentData()=='private':self.conn.setCurrentIndex(0)
+        if field in ('host','port'):self.address_changed()
         for k in ('trial','local','replace','keep','keep_before'):
             self.extra.pop(k,None)
         self.update_options()
@@ -487,12 +500,47 @@ class RestoreForm(QWidget):
         if self.freeze:return
         self.target_changed('backup')
         self.state('可先离线分析，或填写连接后预检。')
-    def protection_changed(self):
-        self.file_ca.setVisible(self.conn.currentData()=='ca' and self.key()=='oceanbase-mysql')
-        self.network_hint.setVisible(self.conn.currentData()!='ca' and PROFILES[self.key()].family=='mysql')
-        self.network_hint.setText({'loopback':'仅限 localhost 或 127.0.0.1。远程连接请核对保护方式。',
-            'tls':'使用证书校验目标主机身份。','private':'此选项不会额外加密传输，请先核实访问环境。'}.get(self.conn.currentData(),''))
-        if not self.freeze:self.hide_connection()
+    def endpoint(self):
+        """Network approval belongs to one server in this form, never to the saved profile."""
+        host=self.inputs['host'].text().strip().lower()
+        port=self.inputs['port'].text().strip()
+        if not host or not port.isascii() or not port.isdecimal() or len(port)>5 or not 0<int(port)<65536:
+            return None
+        return self.key(),host,int(port)
+
+    def address_changed(self):
+        if not self.freeze and not self.by_url.isChecked():
+            self.sync_protection()
+
+    def sync_protection(self,forced=None):
+        endpoint=self.endpoint()
+        local=self.inputs['host'].text().strip() in ('','localhost','127.0.0.1')
+        mode=forced
+        if not mode and endpoint and endpoint==self._choice_for:
+            mode=self._choice
+        if not mode and local:mode='loopback'
+        self.conn.hidden_values=set() if local else {'loopback'}
+        # Do not interpret an address (including an RFC1918 one) as proof of trust.
+        index=self.conn.findData(mode) if mode else -1
+        old=self.conn.blockSignals(True)
+        self.conn.setCurrentIndex(index)
+        self.conn.blockSignals(old)
+        if forced:
+            self._choice_for,self._choice=endpoint,mode
+        self.protection_changed(remember=False)
+
+    def protection_changed(self,*_,remember=True):
+        mode=self.conn.currentData()
+        if remember and not self.freeze:
+            self._choice_for,self._choice=self.endpoint(),mode
+        self.file_ca.setVisible(mode=='ca' and self.key()=='oceanbase-mysql')
+        self.network_hint.setVisible(mode!='ca' and PROFILES[self.key()].family=='mysql')
+        hint={'loopback':'仅限 localhost 或 127.0.0.1。远程连接请核对保护方式。',
+              'tls':'使用证书校验目标主机身份。','private':'仅对当前主机和端口生效，专网选项不会加密传输。',
+              'ca':'选择用于验证服务器的 CA 证书。'}.get(mode,'远程地址需要选择保护方式。更换主机或端口后，请重新核对。')
+        self.network_hint.setText(hint)
+        self.conn.setToolTip(hint)
+        if remember and not self.freeze:self.hide_connection()
     def pick_ca(self):
         p,_=QFileDialog.getOpenFileName(self,'选择 CA 证书','','CA 证书 (*.pem *.crt *.cer);;所有文件 (*)')
         if p:self.inputs['ssl_ca'].setText(p);self.hide_connection()
@@ -516,6 +564,7 @@ class RestoreForm(QWidget):
     def engine_changed(self):
         k=self.key()
         if not k:return
+        self._choice_for=self._choice=None
         sql=k=='sqlite';p=PROFILES[k]
         self.manual.setChecked(True)
         self.mode_box.setVisible(not sql)
@@ -537,13 +586,14 @@ class RestoreForm(QWidget):
         self.inputs['database'].setPlaceholderText('数据库服务名' if k=='oracle' else '与当前模式相同' if k in ('dm','oceanbase-oracle') else ('源库名称' if self.exporting else '目标库名称'))
         self.inputs['user'].setPlaceholderText('用户@业务租户' if k.startswith('oceanbase') else '业务账号')
         self.dbtype.setToolTip(NAMES[k]+'  ·  点击后可输入名称、缩写搜索。')
+        self.conn.blockSignals(True)
         self.conn.clear()
         self.conn.addItem('仅本机回环连接','loopback')
         if k=='oceanbase-mysql':self.conn.addItem('TLS · 选择 CA 证书','ca')
         if k in TLS_ENGINES:self.conn.addItem('TLS · 验证证书和主机名','tls')
         self.conn.addItem('已核实受信专网或安全隧道','private')
-        self.conn.setToolTip('专网选项只表示你确认网络条件，本身不会启用加密。')
-        self.protection_changed()
+        self.conn.blockSignals(False)
+        self.sync_protection()
         msg={'h2':'连接已有的 H2 TCP 服务，填写数据库名称，默认模式为 PUBLIC。',
              'derby':'连接已有的 Derby 网络服务。模式名通常为大写，请以实际登录模式为准。',
              'dm':'目标库和模式名均填写业务用户实际的当前模式，注意大小写。',
@@ -571,7 +621,8 @@ class RestoreForm(QWidget):
             mode=self.conn.currentData()
             if mode=='ca':v['ssl_ca']=self.inputs['ssl_ca'].text().strip()
             elif mode=='tls':v['tls']=True
-            elif mode=='private':v['trusted_network']=True
+            elif mode=='private' and self._choice_for and self.endpoint()==self._choice_for:
+                v['trusted_network']=True
         for key in OPTS:
             if self.extra.get(key) and key!='ssl_ca':v[key]=self.extra[key]
         if self.job:v['job']=self.job
@@ -585,7 +636,8 @@ class RestoreForm(QWidget):
         self.load({})
         self.changed.emit()
 
-    def load(self,v,job=None,complete=False):
+    def load(self,v,job=None,complete=False,*,keep_protection=False):
+        previous=(self._choice_for,self._choice) if keep_protection else (None,None)
         self.freeze=True
         self.job=job;self.job_complete=bool(complete)
         k=v.get('engine',ORDER[0])
@@ -600,8 +652,8 @@ class RestoreForm(QWidget):
         self.clear_secret()
         self.remember.setChecked(bool(v.get('remember')))
         self.extra={key:v[key] for key in OPTS if key in v and key not in ('local','trial','ssl_ca')}
-        mode='tls' if v.get('tls') else 'ca' if v.get('ssl_ca') else 'loopback'
-        self.conn.setCurrentIndex(max(0,self.conn.findData(mode)))
+        self._choice_for,self._choice=previous
+        self.sync_protection('tls' if v.get('tls') else 'ca' if v.get('ssl_ca') else None)
         self.secondary.setText('新建任务' if job else '仅预检')
         self.secondary.setIcon(icon('plus' if job else 'scan',SEA,16))
         self.primary.setText(('复核任务' if complete else '断点续跑') if job else '预检并还原')

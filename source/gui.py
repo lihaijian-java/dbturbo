@@ -9,7 +9,8 @@ from ui_parts import (LEFT,TOP,RIGHT,CENTER,VC,HAND,FIT,GROW,box,frame,symbol,bu
                       flag,notice,Side,install_styles)
 from art import SEA,SECOND,MINT,icon,picture,BRAND
 from form import RestoreForm,Confirmation,NAMES
-from pages import History,Help,Live
+from pages import Help,Live
+from history_ui import History
 from export_ui import ExportForm
 from exporter import file_path,checked_catalog,MAX_SELECTION
 from dump import Stop
@@ -21,7 +22,7 @@ import runtime
 
 HEADERS=[
  ('新建还原','选择备份和目标库，确认后开始写入。'),
- ('任务记录','保存在当前设备上的还原任务。可从断点续跑或重新复核。'),
+ ('任务记录','在本机管理还原断点。移除记录后，可以从回收站恢复。'),
  ('驱动中心','查看本机驱动，管理推荐版本或选择自己的 JAR。'),
  ('使用帮助','备份格式、连接保护和还原流程。'),
  ('还原进度','保持窗口打开，任务会在当前设备上执行。'),
@@ -282,19 +283,23 @@ class Window(QMainWindow):
         self.form.changed.connect(lambda:self.navigate(0))
         self.history.create.connect(self.form.new_form)
         self.history.chosen.connect(self.load_job)
+        self.history.writing.connect(self.history_busy)
+        self.history.removed.connect(self.history_removed)
         self.drivers.probeRequested.connect(self.driver)
         self.drivers.changed.connect(self.driver_changed)
         self.form.manageDriver.connect(self.drivers.manage)
         self.form.dbtype.currentIndexChanged.connect(self.driver_hint)
         self.driver_hint()
         self.live.leaving.connect(self.return_to_form)
-        self.live.records.connect(lambda:self.navigate(1))
+        self.live.records.connect(self.latest_jobs)
         self.live.pause.connect(lambda:self.channel.send('pause'))
         self.form.cancel_check.clicked.connect(self.cancel_check)
         self.live.cancel_check.clicked.connect(self.cancel_check)
         QShortcut(QKeySequence.StandardKey.Open,self,activated=self.browse)
         QShortcut(QKeySequence.StandardKey.New,self,activated=self.new)
         QShortcut(QKeySequence('F1'),self,activated=lambda:self.navigate(3) if not self.running else None)
+        QShortcut(QKeySequence.StandardKey.Find,self,activated=self.focus_search)
+        QShortcut(QKeySequence('F5'),self,activated=self.refresh_page)
         self.navigate(0)
         try:
             v=read_profile(runtime.ALIAS)
@@ -350,6 +355,31 @@ class Window(QMainWindow):
             page.address_row.setSpacing(10 if tiny else 16)
             page.card.layout().setContentsMargins(10 if slim else 15 if tiny else 22,12 if compact else 15,10 if slim else 15 if tiny else 22,12 if compact else 17)
             page.footer.layout().setContentsMargins(24 if narrow else 32,10 if compact else 15,24 if narrow else 32,10 if compact else 16)
+
+    def focus_search(self):
+        page=self.pages.currentWidget()
+        if not self.running and page in (self.history,self.drivers,self.help):
+            page.search.setFocus()
+            page.search.selectAll()
+
+    def refresh_page(self):
+        if self.running:return
+        page=self.pages.currentWidget()
+        if page==self.history:self.history.refresh()
+        elif page==self.drivers:self.drivers.populate()
+
+    def history_busy(self,active):
+        self.active='history' if active else None
+        self.set_busy(active)
+
+    def history_removed(self,ids):
+        if self.form.job in ids:
+            self.channel.clear_review_cache()
+            self.form.load({})
+
+    def latest_jobs(self):
+        self.history.set_view(False)
+        self.navigate(1)
 
     def browse(self):
         if not self.running:
@@ -460,7 +490,7 @@ class Window(QMainWindow):
         for page in (self.form,self.export):
             if page.key()==key:
                 page.clear_secret()
-                page.target_changed('host')
+                page.target_changed('driver')
         self.driver_hint()
 
     def driver(self,request):
@@ -506,6 +536,9 @@ class Window(QMainWindow):
             if page.by_url.isChecked() and page.url_error:
                 return notice(self,'请核对连接 URL',page.url_error,True)
             validate_form(values,'connect')
+            if action=='export' and page.needs_selection():
+                page.scope.setFocus()
+                return notice(self,'请重新确认导出范围','源连接已修改。请重新选择表，或明确选择全部普通表。')
             if action=='export':file_path(settings['file'],runtime.BASE)
             if self.drivers.state(page.key())=='missing':
                 page.state('请先配置源库驱动。')
@@ -515,6 +548,7 @@ class Window(QMainWindow):
                     page.inputs['password'].setFocus()
                     return notice(self,'请填写密码','源库密码仅供本次本机操作使用。')
                 if not any(values.get(k) for k in ('trusted_network','tls','ssl_ca')) and values['host'] not in ('localhost','127.0.0.1'):
+                    page.conn.setFocus()
                     return notice(self,'请选择连接保护方式','请使用验证过的 TLS 连接，或先核实专网和隧道。')
         except Exception as exc:
             page.state('请核对导出设置。','warning','error')
@@ -630,8 +664,7 @@ class Window(QMainWindow):
             self.live.update_event(msg)
             if phase=='verified':
                 self.form.extra={}
-                self.form.conn.setCurrentIndex(0)
-                self.form.load(self.form.values())
+                self.form.load(self.form.values(),keep_protection=True)
             return
         if phase=='error':
             self.form.state('请核对设置后重试。','warning','error')
@@ -650,6 +683,8 @@ class Window(QMainWindow):
             return
         if self.running:
             e.ignore()
+            if self.active=='history':
+                return notice(self,'正在处理任务记录','请等本机记录处理完成后再关闭窗口。')
             if self.active=='export':
                 return notice(self,'正在导出','请等待任务完成，或点击「取消导出」并等待临时文件清理完毕。')
             if self.active=='probe':

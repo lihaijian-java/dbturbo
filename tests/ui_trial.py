@@ -231,7 +231,9 @@ def run(t):
     action(w,f.primary,'paused',True,True)
     assert jobs()[0]['phase']=='paused' and len(jobs())==1
     assert w.live.history.isVisible()
-    w.live.history.click();app.processEvents()
+    w.live.history.click();until(lambda:not w.history.loading)
+    assert len(w.history.items)==1 and w.history.items[0]['phase']=='paused'
+    assert not w.history.bulk.isEnabled()
     w.grab().save(str(out/'paused.png'))
     w.close()
     w=launch()

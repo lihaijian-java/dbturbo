@@ -154,6 +154,7 @@ class Picker(QFrame):
         width=field.width()
         fm=field.fontMetrics()
         for i in range(field.count()):
+            if field.itemData(i) in field.hidden_values:continue
             title=field.itemText(i)
             width=max(width,fm.horizontalAdvance(title)+(134 if field.searchable else 70))
             if not matches(q,title,field.itemData(i),field.aliases.get(i,'')):continue
@@ -178,7 +179,7 @@ class Picker(QFrame):
         # Fix the search box at one screen location for the entire interaction.
         # When an upward list narrows, keep the panel above the field, so the
         # input (and the IME candidate window) never jumps under the pointer.
-        bounds,self.rows=popup_rect(anchor,area,field.count(),width,self.row,self.header,field.maxVisibleItems())
+        bounds,self.rows=popup_rect(anchor,area,field.count() if field.searchable else count,width,self.row,self.header,field.maxVisibleItems())
         if bounds.top()>anchor.bottom():
             self.rows=min(self.rows,max(1,count))
             bounds.setHeight(self.header+12+self.row*self.rows)
@@ -258,6 +259,7 @@ class BoundedCombo(QComboBox):
         super().__init__()
         self.searchable=searchable
         self.aliases={}
+        self.hidden_values=set()
         self.panel=None
         self.setMaxVisibleItems(8)
         self.setCursor(HAND)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -198,6 +200,91 @@ func writeNew(ctx context.Context, path string, src io.Reader, item asset, repor
 	return err
 }
 
+// Pin the directory ID before writing files. On Windows Lstat can defer
+// looking up a file ID, so obtain the identity from an open handle.
+func downloadDirectory(path string) (os.FileInfo, error) {
+	if !ordinary(path, true) {
+		return nil, access
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, access
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.IsDir() {
+		return nil, access
+	}
+	return info, nil
+}
+
+func sameDownloadDirectory(path string, original os.FileInfo) bool {
+	info, err := downloadDirectory(path)
+	return err == nil && os.SameFile(original, info)
+}
+
+// A newly written executable can briefly block the directory rename on
+// Windows. Never retry network, signature, content or destination errors.
+func cacheBusy(err error) bool {
+	return runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.Errno(32)) || errors.Is(err, syscall.Errno(33)))
+}
+
+func recheckDownload(ctx context.Context, dir string, r release) error {
+	statement, err := regularInput(filepath.Join(dir, manifestFile), 4096)
+	if err != nil {
+		return err
+	}
+	raw, err := io.ReadAll(io.LimitReader(statement, 4097))
+	statement.Close()
+	if err != nil || !bytes.Equal(raw, r.Statement) {
+		return badManifest
+	}
+	f, err := regularInput(filepath.Join(dir, r.Package.Name), r.Package.Size)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return transfer(ctx, f, io.Discard, r.Package, nil)
+}
+
+func publishDownload(ctx context.Context, dir, dest string, original os.FileInfo, r release) error {
+	for _, ms := range [...]int{0, 80, 160, 320, 640, 1000, 1500} {
+		if ms != 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(ms) * time.Millisecond):
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !sameDownloadDirectory(dir, original) || !knownCache(dir, r.Package.Name) {
+			return access
+		}
+		if ms != 0 {
+			if err := recheckDownload(ctx, dir, r); err != nil {
+				return err
+			}
+		}
+		if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+			return access
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := os.Rename(dir, dest)
+		if err == nil {
+			return nil
+		}
+		if !cacheBusy(err) {
+			return access
+		}
+	}
+	return access
+}
+
 func fetchPackage(ctx context.Context, get fetcher, r release, dest string, report progressFunc) error {
 	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
 		return access
@@ -210,11 +297,15 @@ func fetchPackage(ctx context.Context, get fetcher, r release, dest string, repo
 	if err != nil {
 		return access
 	}
+	original, err := downloadDirectory(tmp)
+	if err != nil {
+		return err
+	}
 	part := filepath.Join(tmp, r.Package.Name)
 	statement := filepath.Join(tmp, manifestFile)
 	published := false
 	defer func() {
-		if !published && ordinary(tmp, true) {
+		if !published && sameDownloadDirectory(tmp, original) {
 			os.Remove(part)
 			os.Remove(statement)
 			os.Remove(tmp)
@@ -238,11 +329,11 @@ func fetchPackage(ctx context.Context, get fetcher, r release, dest string, repo
 	if err != nil {
 		return err
 	}
-	if os.WriteFile(statement, r.Statement, 0600) != nil || ctx.Err() != nil {
+	if os.WriteFile(statement, r.Statement, 0600) != nil {
 		return access
 	}
-	if os.Rename(tmp, dest) != nil {
-		return access
+	if err := publishDownload(ctx, tmp, dest, original, r); err != nil {
+		return err
 	}
 	published = true
 	return nil

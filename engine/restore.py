@@ -4,15 +4,12 @@ import sys
 
 from runtime import activate
 activate()
-from catalog import engine, PROFILES, route
+from catalog import engine, PROFILES, route, VALIDATED
 from connections import endpoint, probe
 from dump import Dump, Stop, ident, require, parsed_backup
 from job import Journal, emit, policy, run
 from ob import DB
 import stage_progress
-
-# Add an engine here only after an integration run against that engine.
-VALIDATED = {"oceanbase-mysql","sqlite","h2","derby","mysql","mariadb","tdsql","postgresql","opengauss","sqlserver","oracle","dm"}
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):

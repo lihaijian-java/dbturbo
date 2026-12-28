@@ -85,6 +85,11 @@ for doc,dest in [('使用说明.md','guide'),('THIRD_PARTY.md','licenses')]:
     capture(r,dest)
     r.close()
 w.navigate(1)
+end=time.monotonic()+10
+while w.history.loading and time.monotonic()<end:
+    app.processEvents()
+    time.sleep(0.01)
+assert not w.history.loading
 capture(w,'history')
 w.navigate(0)
 w.form.dbtype.setCurrentIndex(w.form.dbtype.findData('sqlite'))

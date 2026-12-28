@@ -97,11 +97,11 @@ def write_profile(alias,values):
     atomic(base/"settings.bin",payload)
 
 
-def read_profile(alias,job=None):
+def read_profile(alias,job=None,*,trashed=False):
     base=alias_path(alias)
     if job is not None:
         require(re.fullmatch("[a-f0-9]{24}",job), "Bad local task key")
-        base=base/"jobs"/job
+        base=base/("trash" if trashed else "jobs")/job
     p=base/"settings.bin"
     if not p.exists():
         return {}
